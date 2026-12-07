@@ -19,3 +19,6 @@ models/*.task
 .DS_Store
 .vscode/
 .idea/
+
+# My music
+Music/
