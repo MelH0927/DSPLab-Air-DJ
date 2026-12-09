@@ -8,8 +8,12 @@
     up/down for pitch. No Volume/Pitch button is needed; with PINCH_AXIS_LOCK the first
     clear motion decides which one this pinch controls.
   * Snap (visual only): thumb-middle contact followed within a fraction of a second
-    by the middle finger hitting the palm resets the effect under the palm.
-  * Clap: two hands apart, then quickly together, resets everything.
+    by the middle finger hitting the palm resets the effect under the palm (the cell
+    where the snap was readied). Works with other hands in view. A short pinch that ends
+    like a snap counts as a snap, and its volume/pitch change is undone.
+  * Clap: two hands apart, then quickly together, resets everything. At 15 fps the
+    contact frame often shows one merged hand or none, so a remaining hand at the old
+    midpoint also counts.
 """
 import math
 from collections import deque
@@ -37,6 +41,8 @@ class HandState:
         self.dz_sign = 0.0
         # pinch
         self.pinch_frames = 0
+        self.pinch_t0 = -1e9
+        self.undo = None              # (t, volume_db, semitone) after a short pinch
         self.w0 = self.ratio0 = self.y0 = 1.0
         self.vol0, self.semi0 = 0.0, 0
         self.axis = None
@@ -63,8 +69,11 @@ class GestureController:
         self.clap_armed = False
         self.clap_apart_t = -1e9
         self.clap_scale = 1.0
-        self.prev_pair = deque(maxlen=3)   # recent (d, midpoint) for the merge fallback
-        self.trace = None                  # list of rows while logging
+        self.clap_last = None              # (d, midpoint) of the last two-hand frame while armed
+        self.clap_ratio = None             # current hand distance / hand size (debug)
+        self.trace = None                  # list of rows while recording
+        self.ftrace = None                 # per-frame hand features while feature logging
+        self._frame_events = []
         self.hands = []
 
     # ------------------------------------------------------------ helpers
@@ -77,6 +86,7 @@ class GestureController:
 
     def _event(self, t, text):
         self.events.append((t, text))
+        self._frame_events.append(text)
 
     def mode_of(self, label):
         s = self.states.get(label)
@@ -99,36 +109,16 @@ class GestureController:
                 if t - st.last_seen > 1.0:
                     del self.states[lab]
 
+        self._frame_events = []
         clapped = self._clap(hands, t)
         for h in hands:
-            self._hand(h, self.states[h.label], t, single=(len(hands) == 1), clapped=clapped)
+            self._hand(h, self.states[h.label], t, clapped)
+        if self.ftrace is not None:
+            self._trace_features(hands, t)
 
-    def _hand(self, h, st, t, single, clapped):
+    def _hand(self, h, st, t, clapped):
         cell = self.cell_of(h.center)
-        if st.mode == "idle":
-            # 1) pinch -> volume/pitch
-            if (h.gap_ti < C.PINCH_ON and h.gap_ti <= h.gap_tm
-                    and not self._someone_pinching(h.label)):
-                st.pinch_frames += 1
-                if st.pinch_frames >= C.PINCH_CONFIRM_FRAMES:
-                    self._start_pinch(h, st)
-                    return
-            else:
-                st.pinch_frames = 0
-            # 2) snap -> reset the cell under the palm
-            if single and not clapped:
-                self._snap(h, st, t, cell)
-            # 3) can grip held over a cell -> lock that knob
-            if cell is not None and self._grip_ok(h, False) and cell not in self._locked_keys(h.label):
-                if cell == st.dwell_cell:
-                    st.dwell += 1
-                else:
-                    st.dwell_cell, st.dwell = cell, 1
-                if st.dwell >= C.GRIP_DWELL_FRAMES:
-                    self._start_knob(h, st, cell)
-            else:
-                st.dwell_cell, st.dwell = None, 0
-        elif st.mode == "knob":
+        if st.mode == "knob":
             if self._grip_ok(h, True):
                 st.release = 0
                 self._knob(h, st, t)
@@ -137,12 +127,41 @@ class GestureController:
                 if st.release >= C.GRIP_RELEASE_FRAMES:
                     st.mode, st.key = "idle", None
                     st.dwell_cell, st.dwell = None, 0
-        elif st.mode == "pinch":
-            if h.gap_ti > C.PINCH_OFF:
-                st.mode = "idle"
-                st.pinch_frames = 0
-            else:
+            return
+        if st.mode == "pinch":
+            young = t - st.pinch_t0 <= C.SNAP_FROM_PINCH_S
+            if young and h.gap_tm < C.SNAP_READY_GAP:      # may be a snap being readied
+                st.ready_t, st.ready_cell = t, cell
+            if h.gap_ti <= C.PINCH_OFF:
                 self._pinch(h, st, t)
+                return
+            st.mode = "idle"
+            st.pinch_frames = 0
+            st.undo = (t, st.vol0, st.semi0) if young else None
+            # fall through: this frame may already be the end of a snap
+        # idle
+        # 1) snap -> reset the cell where it was readied
+        if not clapped and self._snap(h, st, t, cell):
+            return
+        # 2) pinch -> volume/pitch
+        if (h.gap_ti < C.PINCH_ON and h.gap_ti <= h.gap_tm
+                and not self._someone_pinching(h.label)):
+            st.pinch_frames += 1
+            if st.pinch_frames >= C.PINCH_CONFIRM_FRAMES:
+                self._start_pinch(h, st, t)
+                return
+        else:
+            st.pinch_frames = 0
+        # 3) can grip held over a cell -> lock that knob
+        if cell is not None and self._grip_ok(h, False) and cell not in self._locked_keys(h.label):
+            if cell == st.dwell_cell:
+                st.dwell += 1
+            else:
+                st.dwell_cell, st.dwell = cell, 1
+            if st.dwell >= C.GRIP_DWELL_FRAMES:
+                self._start_knob(h, st, cell)
+        else:
+            st.dwell_cell, st.dwell = None, 0
 
     # ------------------------------------------------------------ knob
     @staticmethod
@@ -193,8 +212,9 @@ class GestureController:
         self._log(t, st, e.key, e.value)
 
     # ------------------------------------------------------------ pinch: volume / pitch
-    def _start_pinch(self, h, st):
+    def _start_pinch(self, h, st, t):
         st.mode = "pinch"
+        st.pinch_t0 = t
         st.w0 = h.palm_w
         st.ratio0 = h.palm_w / h.palm_len
         st.y0 = h.center[1]
@@ -236,28 +256,36 @@ class GestureController:
 
     # ------------------------------------------------------------ snap (visual only)
     def _snap(self, h, st, t, cell):
-        ready = h.gap_tm < C.SNAP_READY_GAP and h.gap_tm <= h.gap_ti + 0.05
-        if ready:
+        """Track the ready pose; return True if a snap fired this frame."""
+        if h.gap_tm < C.SNAP_READY_GAP:
             st.ready_t, st.ready_cell = t, cell
-            return
+            return False
         fired = (t - st.ready_t <= C.SNAP_WINDOW_S
                  and h.gap_tm > C.SNAP_FIRED_GAP
                  and h.middle_curl < C.SNAP_MIDDLE_CURL)
         if not fired:
-            return
+            return False
         st.ready_t = -1e9
-        if (cell is None or cell != st.ready_cell
+        # The hand drops after snapping and may leave the cell: use where it was readied.
+        target = st.ready_cell if st.ready_cell is not None else cell
+        if (target is None
                 or t - self.last_snap < C.SNAP_COOLDOWN_S
                 or t - self.last_clap < C.CLAP_SUPPRESS_SNAP_S):
-            return
+            return False
+        if st.undo is not None and t - st.undo[0] <= C.SNAP_WINDOW_S:
+            # the readying was read as a pinch: put back what that pinch changed
+            self.p.volume_db, self.p.semitone = st.undo[1], st.undo[2]
+        st.undo = None
         self.last_snap = t
-        self.p.reset_one(cell)
-        self.p.focus = cell
-        self._event(t, f"Snap: reset {self.p.effects[cell].label}")
+        self.p.reset_one(target)
+        self.p.focus = target
+        self._event(t, f"Snap: reset {self.p.effects[target].label}")
+        return True
 
     # ------------------------------------------------------------ clap (two hands)
     def _fire_clap(self, t):
         self.clap_armed = False
+        self.clap_last = None
         self.last_clap = t
         self.p.reset_all()
         for st in self.states.values():
@@ -266,31 +294,31 @@ class GestureController:
         return True
 
     def _clap(self, hands, t):
+        if self.clap_armed and t - self.clap_apart_t > C.CLAP_WINDOW_S:
+            self.clap_armed, self.clap_last = False, None
+        self.clap_ratio = None
         if len(hands) >= 2:
-            a, b = sorted(hands, key=lambda hh: -hh.palm_w)[:2]
+            a, b = sorted(hands, key=lambda hh: -hh.size)[:2]
             d = float(((a.center - b.center) ** 2).sum() ** 0.5)
-            scale = 0.5 * (a.palm_w + b.palm_w)
-            mid = 0.5 * (a.center + b.center)
-            if d > C.CLAP_APART * scale:
+            size = 0.5 * (a.size + b.size)
+            self.clap_ratio = d / size
+            if d > C.CLAP_APART * size:
                 self.clap_armed = True
                 self.clap_apart_t = t
-                self.clap_scale = scale
-            self.prev_pair.append((d, mid))
-            if (self.clap_armed and d < C.CLAP_TOGETHER * self.clap_scale
-                    and t - self.clap_apart_t <= C.CLAP_WINDOW_S):
+                self.clap_scale = size
+            if self.clap_armed and d < C.CLAP_TOGETHER * self.clap_scale:
                 return self._fire_clap(t)
+            if self.clap_armed:
+                self.clap_last = (d, 0.5 * (a.center + b.center))
             return False
-        # Two hands pressed together are often detected as one (or none) for a frame:
-        # accept it if they were closing in fast and the survivor sits at the midpoint.
-        if (C.CLAP_MERGE_FALLBACK and len(hands) == 1 and self.clap_armed
-                and len(self.prev_pair) >= 2 and t - self.clap_apart_t <= C.CLAP_WINDOW_S):
-            (d1, _), (d2, mid) = self.prev_pair[-2], self.prev_pair[-1]
-            near_mid = float(((hands[0].center - mid) ** 2).sum() ** 0.5) < 1.2 * self.clap_scale
-            if d2 < d1 and d2 < 1.6 * self.clap_scale and near_mid:
-                self.prev_pair.clear()
+        # Contact frame: the two hands are often merged into one detection, or lost for a
+        # frame or two (0 hands keeps the clap armed). If one hand remains, it must sit near
+        # the old midpoint; a hand that merely dropped out leaves the other at d/2 from it.
+        if (C.CLAP_MERGE_FALLBACK and self.clap_armed and len(hands) == 1
+                and self.clap_last is not None):
+            d, mid = self.clap_last
+            if float(((hands[0].center - mid) ** 2).sum() ** 0.5) < C.CLAP_MERGE_MID_FRAC * d:
                 return self._fire_clap(t)
-        if len(hands) < 2:
-            self.prev_pair.clear()
         return False
 
     # ------------------------------------------------------------ logging
@@ -298,3 +326,23 @@ class GestureController:
         if self.trace is not None:
             self.trace.append((round(t, 4), st.mode, what, round(st.ctrl_raw, 4),
                                round(st.ctrl, 4), round(float(value), 4)))
+
+    FEATURE_COLS = ["t", "n_hands", "label", "mode", "cell", "cx", "cy", "palm_w", "palm_len",
+                    "curl", "middle_curl", "gap_ti", "gap_tm", "ready_age", "clap_ratio",
+                    "clap_armed", "event"]
+
+    def _trace_features(self, hands, t):
+        ev = "; ".join(self._frame_events)
+        cr = "" if self.clap_ratio is None else round(self.clap_ratio, 3)
+        if not hands:
+            self.ftrace.append([round(t, 4), 0] + [""] * 12 + [cr, int(self.clap_armed), ev])
+            return
+        for h in hands:
+            st = self.states.get(h.label)
+            age = t - st.ready_t if st else 1e9
+            self.ftrace.append([
+                round(t, 4), len(hands), h.label, st.mode if st else "", self.cell_of(h.center) or "",
+                round(float(h.center[0]), 1), round(float(h.center[1]), 1),
+                round(h.palm_w, 1), round(h.palm_len, 1), round(h.curl, 3), round(h.middle_curl, 3),
+                round(h.gap_ti, 3), round(h.gap_tm, 3), round(age, 3) if age < 10 else "",
+                cr, int(self.clap_armed), ev])

@@ -1,6 +1,7 @@
 """Main loop: camera -> hand landmarks -> gestures -> parameters; audio runs in its own callback."""
 import argparse
 import csv
+import os
 import queue
 import subprocess
 import sys
@@ -24,14 +25,16 @@ def pick_file():
     """Native file chooser in a separate process (keeps it away from the OpenCV event loop)."""
     try:
         if sys.platform == "darwin":
+            start = C.MUSIC_DIR if C.MUSIC_DIR.is_dir() else C.ROOT / "assets"
             r = subprocess.run(
                 ["osascript", "-e",
-                 'POSIX path of (choose file with prompt "Choose an audio file (WAV)")'],
+                 'POSIX path of (choose file with prompt "Choose an audio file" '
+                 f'default location (POSIX file "{start}"))'],
                 capture_output=True, text=True)
         else:
             code = ("import tkinter as tk; from tkinter import filedialog; r=tk.Tk(); r.withdraw();"
-                    "print(filedialog.askopenfilename(filetypes=[('Audio','*.wav *.flac *.ogg *.mp3'),"
-                    "('All','*.*')]))")
+                    f"print(filedialog.askopenfilename(initialdir={str(C.MUSIC_DIR)!r},"
+                    "filetypes=[('Audio','*.wav *.flac *.ogg *.mp3'),('All','*.*')]))")
             r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         path = r.stdout.strip()
         return path or None
@@ -154,6 +157,22 @@ def main(argv=None):
                 print(f"[record] saved {base}_dry.wav / _wet.wav / _gestures.csv")
                 ctl.events.append((time.monotonic(), f"Saved {base.name}"))
 
+    def toggle_features():
+        """F: log every frame's hand features to recordings/airdj_<time>_features.csv."""
+        if ctl.ftrace is None:
+            ctl.ftrace = []
+            ctl.events.append((time.monotonic(), "Logging hand features ..."))
+            return
+        rows, ctl.ftrace = ctl.ftrace, None
+        C.RECORD_DIR.mkdir(exist_ok=True)
+        path = C.RECORD_DIR / f"airdj_{time.strftime('%Y%m%d_%H%M%S')}_features.csv"
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(GestureController.FEATURE_COLS)
+            w.writerows(rows)
+        print(f"[features] saved {path} ({len(rows)} rows)")
+        ctl.events.append((time.monotonic(), f"Saved {path.name}"))
+
     def on_mouse(event, x, y, flags, _):
         if event != cv2.EVENT_LBUTTONDOWN:
             return
@@ -207,6 +226,8 @@ def main(argv=None):
                 toggle_record()
             elif k == ord("d"):
                 ui.debug = not ui.debug
+            elif k == ord("f"):
+                toggle_features()
             elif k in (ord(","), ord(".")) and eng.length:
                 step = (-5 if k == ord(",") else 5) * C.FS
                 eng.seek((eng.pos + step) / eng.length)
@@ -219,10 +240,16 @@ def main(argv=None):
     finally:
         if eng.recording:
             toggle_record()
+        if ctl.ftrace is not None:
+            toggle_features()
         cap.release()
         tracker.close()
-        eng.stop()
+        audio_ok = eng.stop()
         cv2.destroyAllWindows()
+        if not audio_ok:
+            # the stuck CoreAudio thread would also hang PortAudio's exit handler
+            sys.stdout.flush()
+            os._exit(0)
 
 
 if __name__ == "__main__":

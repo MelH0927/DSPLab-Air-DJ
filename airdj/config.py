@@ -12,6 +12,7 @@ MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CACHE_DIR = ROOT / ".cache"
 RECORD_DIR = ROOT / "recordings"
+MUSIC_DIR = ROOT / "music"     # your own songs (git-ignored); the file chooser opens here
 
 # ---------------------------------------------------------------- audio
 FS = 44100            # sample rate, mono processing
@@ -93,16 +94,22 @@ PITCH_HYST = 0.62                  # leave a semitone only when 0.62 st past it
 AXIS_LOCK_VOL_REL = 0.07           # ~3 dB of motion claims the volume axis
 AXIS_LOCK_PITCH_FRAC = 0.05        # ~1 semitone of motion claims the pitch axis
 
-# Snap (visual only) -> reset the effect under the palm
+# Snap (visual only) -> reset the effect under the palm (the cell where the snap was readied)
 SNAP_READY_GAP = 0.35        # thumb tip touching middle tip: gap / palm width below this
 SNAP_FIRED_GAP = 0.75        # after the snap the thumb and middle tip are this far apart
 SNAP_MIDDLE_CURL = 1.15      # ...and the middle fingertip has hit the palm (curl below this)
 SNAP_WINDOW_S = 0.25         # ready -> fired must happen within this time
 SNAP_COOLDOWN_S = 0.8
+SNAP_FROM_PINCH_S = 0.5      # a pinch released this soon that ends like a snap is a snap
+                             # (the index often touches the thumb while readying); the
+                             # volume/pitch that pinch changed is put back
 
-# Clap (two hands) -> reset all
-CLAP_APART = 2.0             # hands first apart by > 2 palm widths
-CLAP_TOGETHER = 0.7          # then closer than 0.7 palm widths
-CLAP_WINDOW_S = 0.35
-CLAP_MERGE_FALLBACK = True   # count it if the two hands merge into one detection mid-clap
+# Clap (two hands) -> reset all. Distances are in hand sizes = max(palm width, palm length)
+# in pixels: palm width alone collapses when the palms face each other, as in a clap.
+CLAP_APART = 1.5             # hands first apart by > 1.5 hand sizes
+CLAP_TOGETHER = 1.0          # then closer than 1 hand size
+CLAP_WINDOW_S = 0.5          # from the last "apart" frame
+CLAP_MERGE_FALLBACK = True   # at 15 fps the hands often vanish or merge into one detection
+                             # in the contact frame: count it if the hand that remains
+CLAP_MERGE_MID_FRAC = 0.3    # sits within this fraction of the last distance from the old midpoint
 CLAP_SUPPRESS_SNAP_S = 0.6
