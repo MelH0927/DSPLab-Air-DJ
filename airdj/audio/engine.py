@@ -99,12 +99,34 @@ class AudioEngine:
                                       latency=C.AUDIO_LATENCY, callback=self._callback)
         self.stream.start()
 
-    def stop(self):
-        if self.stream is not None:
-            self.stream.stop()
-            self.stream.close()
+    def stop(self, timeout=1.5):
+        """Close the output stream. Returns False if CoreAudio hung while stopping.
+
+        PortAudio on macOS can deadlock inside AudioOutputUnitStop when the output
+        device changes at the same moment (headphones / AirPods connecting, default
+        output switched). The stop therefore runs in a helper thread that we give up
+        on after `timeout`; the caller should then exit the process hard.
+        """
         if self.bank:
             self.bank.close()
+        if self.stream is None:
+            return True
+        stream, self.stream = self.stream, None
+
+        def close():
+            try:
+                stream.abort()       # no buffer drain: we are quitting anyway
+                stream.close()
+            except Exception as e:
+                print(f"[audio] {e}")
+
+        th = threading.Thread(target=close, daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            print("[audio] output stream did not stop (CoreAudio hang); exiting anyway")
+            return False
+        return True
 
     # ------------------------------------------------------------ processing
     def _callback(self, outdata, frames, time_info, status):

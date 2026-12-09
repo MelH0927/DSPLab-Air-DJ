@@ -178,11 +178,13 @@ class UI:
             frac = min(1.0, st.dwell / C.GRIP_DWELL_FRAMES)
             cv2.ellipse(img, c, (26, 26), -90, 0, 360 * frac, ACCENT, 3, AA)
         if self.debug:
-            lines = [f"{h.label}  mode={mode}",
+            clap = f"  clap={ctl.clap_ratio:.1f}" \
+                if ctl.clap_ratio is not None else ""
+            lines = [f"{h.label}  mode={mode}{clap}",
                      f"curl={h.curl:.2f} [{C.GRIP_CURL_MIN:.2f},{C.GRIP_CURL_MAX:.2f}]",
                      f"grip gap={h.grip_gap:.2f} [{C.GRIP_GAP_MIN:.2f},{C.GRIP_GAP_MAX:.2f}]",
                      f"thumb-idx={h.gap_ti:.2f} thumb-mid={h.gap_tm:.2f}",
-                     f"mid curl={h.middle_curl:.2f}  palm={h.palm_w:.0f}px"]
+                     f"mid curl={h.middle_curl:.2f}  palm={h.palm_w:.0f}px size={h.size:.0f}px"]
             if st and st.mode != "idle":
                 lines.append(f"ctrl raw={st.ctrl_raw:.2f} avg={st.ctrl:.2f}")
             x = CAM_X + 10 + idx * 300
@@ -263,7 +265,8 @@ class UI:
                 "snap over a cell = reset it, clap = reset all"]
         for i, s in enumerate(hint):
             text(img, s, (x0 + 18, y + 20 * i), 0.42, MUTED)
-        text(img, f"hands {len(hands)}   {self.fps:4.1f} fps   [D] debug",
+        log = "LOGGING [F]" if ctl.ftrace is not None else "[F] log"
+        text(img, f"hands {len(hands)}  {self.fps:4.1f} fps  [D] debug  {log}",
              (x0 + 18, y1 - 14), 0.42, MUTED)
 
     def _bar(self, img, eng):

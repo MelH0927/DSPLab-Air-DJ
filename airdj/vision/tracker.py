@@ -51,6 +51,11 @@ class Hand:
         return float(self.curls[1])
 
     @property
+    def size(self):
+        """Hand size in pixels that survives turning the palm sideways (used by the clap)."""
+        return max(self.palm_w, self.palm_len)
+
+    @property
     def grip_gap(self):
         return min(self.gap_ti, self.gap_tm)
 

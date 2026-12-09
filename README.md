@@ -9,6 +9,7 @@ EE366200 數位訊號處理實驗 期末專題，第五組（蔡佳真、何宇�
 
 > 怎麼操作、怎麼擺手勢、怎麼調門檻，請看 **[GUIDE.md](GUIDE.md)**。
 > 這份 README 說明**怎麼安裝**和**程式怎麼運作**。
+> 想知道**哪個檔案、哪個函式負責什麼**，改功能時要動哪裡，請看 **[CODE_GUIDE.md](CODE_GUIDE.md)**。
 
 ---
 
@@ -112,6 +113,7 @@ python main.py 你的歌.wav           # 或指定音檔
 main.py                     進入點
 requirements.txt
 GUIDE.md                    使用指南（手勢、操作、調門檻、展示流程、疑難排解）
+CODE_GUIDE.md               程式導覽（每個檔案做什麼、改功能要動哪裡）
 proposal.pdf                專題提案
 airdj/
   config.py                 ★ 所有門檻、範圍、效果參數都在這裡
