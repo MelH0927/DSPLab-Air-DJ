@@ -22,3 +22,6 @@ models/*.task
 
 # My music
 music/
+
+# gesture test recordings (screen captures, large)
+snap and clap/
