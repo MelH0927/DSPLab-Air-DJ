@@ -22,8 +22,10 @@ OUTPUT_DEVICE = None  # None = system default; or an index/name from `python -m 
 AUDIO_LATENCY = 0.06  # s of output buffering (raise to 0.1 if you hear crackles)
 
 SPEED_MIN, SPEED_MAX = 0.75, 1.5
-VOLUME_MIN_DB, VOLUME_MAX_DB = -24.0, 0.0
+VOLUME_MIN_DB, VOLUME_MAX_DB = -24.0, 6.0    # above 0 dB the limiter keeps peaks below 1
 VOLUME_RAMP_S = 0.020          # 20 ms gain ramp
+LIMIT_THRESHOLD = 0.9          # limiter: block peaks are brought down to this
+LIMIT_RELEASE_S = 0.15         # how fast the gain returns after a loud passage
 PITCH_MIN, PITCH_MAX = -4, 4   # semitones
 PITCH_XFADE = BLOCK            # crossfade length when switching pitch versions
 

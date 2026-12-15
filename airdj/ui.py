@@ -223,7 +223,7 @@ class UI:
         elif f == "volume":
             title, value = "Volume", f"{self.p.volume_db:+.1f} dB"
             u = (self.p.volume_db - C.VOLUME_MIN_DB) / (C.VOLUME_MAX_DB - C.VOLUME_MIN_DB)
-            lo, hi = f"{C.VOLUME_MIN_DB:.0f} dB", f"{C.VOLUME_MAX_DB:.0f} dB"
+            lo, hi = f"{C.VOLUME_MIN_DB:+.0f} dB", f"{C.VOLUME_MAX_DB:+.0f} dB"
         elif f == "pitch":
             title, value = "Pitch", f"{self.p.semitone:+d} semitones"
             u = (self.p.semitone - C.PITCH_MIN) / (C.PITCH_MAX - C.PITCH_MIN)

@@ -30,7 +30,7 @@ python main.py 你的歌.wav           # 或指定音檔
 - 第一次執行時，會自動下載 MediaPipe 手部模型（約 8 MB）到 `models/`。
 - macOS 要允許 Terminal 或 VS Code 使用相機（系統設定 → 隱私權與安全性 → 相機），設定後要重開那個 App。
 - 程式會自動跳過沒有畫面的鏡頭（例如 iPhone 的接續互通相機），也可以用 `--camera N` 指定鏡頭。
-- 不用鏡頭也能確認 DSP 是否正確：`python tools/verify_dsp.py`（11 項檢查，圖存在 `figures/`）。
+- 不用鏡頭也能確認 DSP 是否正確：`python tools/verify_dsp.py`（12 項檢查，圖存在 `figures/`）。
 
 ---
 
@@ -47,7 +47,7 @@ python main.py 你的歌.wav           # 或指定音檔
    → MediaPipe 21 個手部關鍵點                         → 從對應音高版本，依速度讀樣本
    → 手部特徵（掌心、掌寬、彎曲度…）                    → Saturation → Distortion → Wah-wah
    → 手勢狀態機          ── 寫入 ──►  Params  ── 讀取 ──►  → Delay → Reverb → Volume
-   → 繪製介面                                          → 喇叭／耳機（sounddevice）
+   → 繪製介面                                          → Limiter → 喇叭／耳機（sounddevice）
 ```
 
 - 手勢端只負責寫入「目標值」，音訊端在每個區塊開頭讀取。兩邊的更新速率不同，彼此不會互相卡住。
@@ -80,7 +80,7 @@ python main.py 你的歌.wav           # 或指定音檔
   - 先出現的明顯動作決定這次調音量還是音高（`PINCH_AXIS_LOCK`）。
   - 手掌側轉時（掌寬／掌長比例突然改變）暫停調音量。
 - **彈指**（只用影像）：先看到「拇指尖貼中指尖」，0.25 秒內變成「中指打到掌心、拇指離開」→ 重設掌心所在的格子。只是慢慢張開手指，時間會超過，不會觸發。
-- **拍手**：兩手先分開超過 2 個掌寬，0.35 秒內靠近到 0.7 個掌寬以內 → 全部重設。雙手貼在一起、被偵測成同一隻手時也算拍手。
+- **拍手**：兩手先分開超過 1.5 個手掌大小，0.5 秒內靠近到 1 個手掌大小以內 → 全部重設。手掌大小取掌寬和掌長的較大值，因為拍手時掌心朝側面，掌寬會縮得很小。雙手貼在一起、被偵測成同一隻手或短暫消失時，只要剩下的手在原本兩手的中點附近，也算拍手。
 
 所有門檻都在 `airdj/config.py`。在 app 裡按 `D` 可以看到每隻手的即時數值。
 
@@ -95,7 +95,8 @@ python main.py 你的歌.wav           # 或指定音檔
 | Wah-wah 350–2500 Hz | 二階 IIR 帶通（RBJ，Q = 2）。中心頻率用對數刻度，每 64 點平滑一次並更新係數，保留濾波器狀態 | `effects.py` |
 | Delay 0–50 % | 11,025 點環形緩衝（250 ms），e = buf[p]、buf[p] = x + 0.35·e | `effects.py` |
 | Reverb 0–60 % | 0.6 s 脈衝響應 h（12／24／38 ms 早期反射，加上指數衰減的白噪音），用 FFT overlap-add 做區塊摺積 | `effects.py` |
-| Volume −24～0 dB | g = 10^(G/20)，20 ms 線性斜坡 | `effects.py` |
+| Volume −24～+6 dB | g = 10^(G/20)，20 ms 線性斜坡 | `effects.py` |
+| Limiter | 效果串最後一級。每個區塊算出讓峰值降到 0.9 的增益：要降時一個區塊內降完（attack），要升時以 0.15 s 慢慢回升（release）；剩下仍超過 0.9 的樣本用 tanh 軟膝壓到 1 以下。訊號沒超過 0.9 時完全不改動 | `effects.py` |
 
 `tools/verify_dsp.py` 會逐項檢查（圖存在 `figures/`）：
 - Reverb 的區塊摺積和 `scipy.signal.oaconvolve` 的誤差約 1e-15
@@ -104,6 +105,7 @@ python main.py 你的歌.wav           # 或指定音檔
 - Speed 的抗混疊效果
 - Wah-wah 頻帶有沒有跟著移動
 - Volume 的斜坡
+- Limiter：+6 dB 時沒有樣本超過 1，小訊號不被改動
 
 ---
 
@@ -130,6 +132,8 @@ tools/
   verify_dsp.py             DSP 驗證與報告用圖
   analyze_recording.py      錄音前後的波形與時頻圖、手勢平滑（抖動）分析
   make_demo_wav.py          產生測試用的 32 秒 loop（assets/demo_loop.wav）
+  make_listening_demos.py   試聽檔：Speed 抗混疊前後、音高倍率 vs 頻移（figures/audio/）
+  plot_reverb_ir.py         Reverb 脈衝響應的時域／頻域圖與試聽檔
 assets/demo_loop.wav
 ```
 
@@ -140,7 +144,7 @@ assets/demo_loop.wav
 ## 給組員的開發說明
 
 - **調門檻**：只改 `airdj/config.py`。改之前先在 app 裡按 `D` 看實際數值。改了哪些、為什麼，請寫在 commit 訊息裡，之後寫報告比較好整理。
-- **改了 DSP**：改完先跑 `python tools/verify_dsp.py`，確認 11 項都 PASS。
+- **改了 DSP**：改完先跑 `python tools/verify_dsp.py`，確認 12 項都 PASS。
 - **新增效果**：
   1. 在 `effects.py` 寫一個有 `process(x, ...)` 的類別（自己保存狀態，x 是一個區塊）。
   2. 在 `engine.py` 的 `render_block` 把它接進效果串。

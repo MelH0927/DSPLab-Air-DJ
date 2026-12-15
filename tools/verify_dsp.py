@@ -9,6 +9,7 @@
  5. Speed   : 1.5x on a chirp with / without the anti-alias filter -> spectrogram
  6. Pitch   : 440 Hz sine shifted +4 / -4 semitones -> measured peak frequency
  7. Volume  : -6 dB -> amplitude ratio
+ 8. Limiter : +6 dB on a full-scale song-like signal -> no sample over 1, quiet input untouched
 """
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ from scipy.signal import oaconvolve, spectrogram  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from airdj import config as C  # noqa: E402
-from airdj.audio.effects import Delay, Reverb, Volume, Wah, hard_clip, saturate  # noqa: E402
+from airdj.audio.effects import Delay, Limiter, Reverb, Volume, Wah, hard_clip, saturate  # noqa: E402
 from airdj.audio.pitch import pitch_shift  # noqa: E402
 from airdj.audio.speed import SpeedReader  # noqa: E402
 
@@ -214,6 +215,17 @@ y = blocks(lambda b: v.process(b, -6.0), ones)
 check("Volume -6 dB", abs(y[-1] - 10 ** (-6 / 20)) < 1e-6,
       f"steady gain {y[-1]:.4f} (= {20 * np.log10(y[-1]):.2f} dB), "
       f"ramp finished after {np.argmax(y <= 0.50119) / FS * 1000:.1f} ms")
+
+# 8. Limiter -----------------------------------------------------------------
+lim, v = Limiter(), Volume()
+loud = 0.95 * np.sin(2 * np.pi * 220 * np.arange(FS) / FS)          # near full scale
+y = blocks(lambda b: lim.process(v.process(b, 6.0)), loud)            # +6 dB -> peaks ~1.9
+quiet = 0.3 * np.sin(2 * np.pi * 220 * np.arange(FS) / FS)
+lim2 = Limiter()
+yq = blocks(lim2.process, quiet)
+check("Limiter", np.max(np.abs(y)) < 1.0 and np.allclose(yq, quiet),
+      f"+6 dB on a 0.95 sine -> peak {np.max(np.abs(y)):.3f}, settled peak "
+      f"{np.max(np.abs(y[-FS // 4:])):.3f}; a 0.3 sine passes unchanged")
 
 print(f"\n{sum(ok for _, ok in results)}/{len(results)} checks passed; figures in {FIG}")
 sys.exit(0 if all(ok for _, ok in results) else 1)

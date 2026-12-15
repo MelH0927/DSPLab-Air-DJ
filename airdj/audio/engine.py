@@ -12,7 +12,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from .. import config as C
-from .effects import Delay, Reverb, Volume, Wah, Waveshaper, hard_clip, saturate
+from .effects import Delay, Limiter, Reverb, Volume, Wah, Waveshaper, hard_clip, saturate
 from .pitch import PitchBank
 from .speed import SpeedReader
 
@@ -58,6 +58,7 @@ class AudioEngine:
         self.delay = Delay()
         self.reverb = Reverb()
         self.vol = Volume()
+        self.limiter = Limiter()
 
     # ------------------------------------------------------------ transport
     def load(self, path):
@@ -161,6 +162,7 @@ class AudioEngine:
         x = self.delay.process(x, e["delay"].value if e["delay"].active else 0.0)
         x = self.reverb.process(x, e["reverb"].value if e["reverb"].active else 0.0)
         x = self.vol.process(x, p.volume_db)
+        x = self.limiter.process(x)
 
         if self.recording:
             self._rec_dry.append(dry.astype(np.float32))
