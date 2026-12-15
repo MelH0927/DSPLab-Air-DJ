@@ -42,12 +42,12 @@ python main.py                       # 自動載入 assets/demo_loop.wav
 python main.py music/你的歌.wav      # 指定音檔
 python main.py --camera 1            # 指定鏡頭（預設自動找第一個有畫面的鏡頭）
 python main.py --device 3            # 指定輸出裝置（編號用 python -m sounddevice 查）
+python main.py --pitch offline       # 音高改用預先算好的版本（預設是 realtime）
 ```
 
 - 可以讀 WAV／FLAC／OGG／MP3。程式會轉成單聲道、44.1 kHz。
 - **自己的歌放在 `music/`**。這個資料夾已經被 git 忽略，不會被 commit；`assets/` 會被 git 追蹤，不要把歌放那裡。執行中按 `Import WAV` 或 `O`，檔案選擇器會直接打開 `music/`，選了就換歌。
-- 載入後，程式會在背景算出 −4 到 +4 半音的 8 個音高版本。右側面板會顯示「pitch versions n/9 ready」；30 秒的音檔約 3 秒算完。算好的版本會存進 `.cache/`，同一首歌下次載入會直接讀取。
-- 音高版本還沒算好時，可以先做手勢，等版本好了就會自動切換。
+- 音高預設是 **realtime**：邊播邊算，載入後馬上能調，但整體聲音會晚約 47 ms。按 `P`（或用 `--pitch offline` 啟動）切到 **offline**：程式會在背景算出 −4 到 +4 半音的 8 個版本，右側面板顯示「pitch versions n/9 ready」，30 秒的音檔約 3 秒算完，存進 `.cache/` 後同一首歌下次直接讀取。版本還沒算好時可以先做手勢，好了會自動切換。右下角狀態列會顯示目前是哪一種。
 - 建議展示音檔長度在 2 分鐘以內，載入比較快。
 - 沒有音檔時，可以執行 `python tools/make_demo_wav.py` 產生 32 秒的測試 loop（鼓、bass、和弦、旋律）。
 
@@ -155,6 +155,7 @@ Saturation 和 Distortion 在 1× 時等於旁路，驅動加大時會逐漸混�
 | `1`–`6` | 重設單格（Speed、Reverb、Delay、Saturation、Distortion、Wah-wah），手勢的備用方案 |
 | `D` | 顯示／隱藏 debug 數值（調門檻用） |
 | `F` | 開始／停止記錄每幀手部特徵（存成 `recordings/airdj_<時間>_features.csv`，調門檻用） |
+| `P` | 音高切換 realtime ↔ offline（比較兩種作法用） |
 | `Q` / `Esc` | 離開（視窗沒有紅色關閉鈕，用這個關；要先點一下視窗） |
 
 ---
@@ -272,7 +273,8 @@ airdj/vision/gestures.py   握罐旋鈕、捏合音量／音高、彈指、拍�
 airdj/audio/engine.py      即時播放、效果串接順序、錄音（3.1、4.2）
 airdj/audio/effects.py     Reverb、Delay、Saturation、Distortion、Wah-wah、Volume（4.2）
 airdj/audio/speed.py       小數讀取指標＋線性插值＋抗混疊低通（4.2.2 Speed）
-airdj/audio/pitch.py       自寫 phase vocoder＋重取樣，背景預先產生 −4～+4 半音（4.2.2 Pitch）
+airdj/audio/realtime_pitch.py 串流 phase vocoder＋重取樣，邊播邊移調（4.2.2 Pitch，預設）
+airdj/audio/pitch.py       自寫 phase vocoder＋重取樣，背景預先產生 −4～+4 半音（offline 模式）
 tools/verify_dsp.py        各效果的驗證與作圖
 tools/analyze_recording.py 錄音前後比較、手勢平滑分析
 tools/make_demo_wav.py     產生測試用 loop

@@ -1,6 +1,10 @@
-"""OpenCV drawing + mouse buttons. Layout follows Fig. 2 of the proposal:
-mirrored camera with a 2 x 3 effect grid on the left, the value panel on the right,
-transport bar (Import WAV, Play/Pause, progress, Record, Reset All) at the bottom.
+"""OpenCV drawing + mouse buttons.
+
+"side" layout follows Fig. 2 of the proposal: mirrored camera with a 2 x 3 effect grid
+on the left, the value panel on the right, transport bar (Import WAV, Play/Pause,
+progress, Record, Reset All) at the bottom.
+"stacked" layout: camera on top, the same panel laid out sideways below it, then a
+two-row transport bar; sized to half a laptop screen (see stacked_view_size).
 """
 import math
 import time
@@ -13,10 +17,6 @@ from .vision.tracker import CONNECTIONS
 
 M = C.MARGIN
 CAM_X, CAM_Y = M, M
-PANEL_X = CAM_X + C.CAM_VIEW_W + M
-WIN_W = PANEL_X + C.PANEL_W + M
-BAR_Y = CAM_Y + C.CAM_VIEW_H + M
-WIN_H = BAR_Y + C.BAR_H + M
 
 BG = (246, 244, 240)
 INK = (60, 48, 40)
@@ -51,19 +51,68 @@ def fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
+def clip_text(s, max_w, scale=0.42, thick=1):
+    """Shorten s with '...' so it is at most max_w pixels wide."""
+    if cv2.getTextSize(s, FONT, scale, thick)[0][0] <= max_w:
+        return s
+    while s and cv2.getTextSize(s + "...", FONT, scale, thick)[0][0] > max_w:
+        s = s[:-1]
+    return s + "..."
+
+
+def stacked_view_size(win_w, win_h):
+    """Camera view size for the stacked layout in a win_w x win_h window.
+
+    Full width; the height takes what the panel and bar leave, between 16:9 and 4:3.
+    (Narrower than 16:9 means the camera picture is cropped at the sides.)
+    """
+    cam_w = win_w - 2 * M
+    room = win_h - 4 * M - C.STACK_PANEL_H - C.STACK_BAR_H
+    cam_h = int(min(cam_w * 3 / 4, max(cam_w * 9 / 16, room)))
+    if cam_h > room:                     # very short screen: keep the window on screen
+        cam_h = max(240, room)
+    return cam_w, cam_h
+
+
 class UI:
-    def __init__(self, params):
+    def __init__(self, params, layout="side"):
         self.p = params
+        self.layout = layout
         self.debug = False
+        cam_bottom = CAM_Y + C.CAM_VIEW_H
+        if layout == "stacked":
+            self.win_w = CAM_X + C.CAM_VIEW_W + M
+            self.panel = (M, cam_bottom + M, self.win_w - M, cam_bottom + M + C.STACK_PANEL_H)
+            bar_y = self.panel[3] + M
+            self.bar = (M, bar_y, self.win_w - M, bar_y + C.STACK_BAR_H)
+        else:
+            px = CAM_X + C.CAM_VIEW_W + M
+            self.win_w = px + C.PANEL_W + M
+            self.panel = (px, CAM_Y, px + C.PANEL_W, cam_bottom)
+            self.bar = (M, cam_bottom + M, self.win_w - M, cam_bottom + M + C.BAR_H)
+        self.win_h = self.bar[3] + M
+
+        bx0, by0, bx1, _ = self.bar
         self.buttons = {}
-        y0, y1 = BAR_Y + 26, BAR_Y + 64
-        x = M + 14
-        for name, w in (("import", 120), ("play", 120)):
-            self.buttons[name] = (x, y0, x + w, y1)
-            x += w + 12
-        self.buttons["reset"] = (WIN_W - M - 14 - 120, y0, WIN_W - M - 14, y1)
-        self.buttons["record"] = (self.buttons["reset"][0] - 12 - 110, y0, self.buttons["reset"][0] - 12, y1)
-        self.progress = (x + 14, (y0 + y1) // 2, self.buttons["record"][0] - 110, (y0 + y1) // 2)
+        if layout == "stacked":     # row 1 name + status, row 2 progress, row 3 buttons
+            y0, y1 = by0 + 62, by0 + 96
+            widths = {"import": 110, "play": 90, "record": 100, "reset": 110}
+            py, p1 = by0 + 42, bx1 - 14 - 120
+        else:
+            y0, y1 = by0 + 26, by0 + 64
+            widths = {"import": 120, "play": 120, "record": 110, "reset": 120}
+        x = bx0 + 14
+        for name in ("import", "play"):
+            self.buttons[name] = (x, y0, x + widths[name], y1)
+            x += widths[name] + 12
+        self.buttons["reset"] = (bx1 - 14 - widths["reset"], y0, bx1 - 14, y1)
+        rx = self.buttons["reset"][0] - 12
+        self.buttons["record"] = (rx - widths["record"], y0, rx, y1)
+        if layout != "stacked":
+            py, p1 = (y0 + y1) // 2, self.buttons["record"][0] - 110
+            self.progress = (x + 14, py, p1, py)
+        else:
+            self.progress = (bx0 + 18, py, p1, py)
         self.cell_w = C.CAM_VIEW_W / C.GRID_COLS
         self.cell_h = C.CAM_VIEW_H / C.GRID_ROWS
         self._fps_t = time.monotonic()
@@ -101,10 +150,13 @@ class UI:
         self._fps_t = now
         if dt > 0:
             self.fps = 0.9 * self.fps + 0.1 / dt
-        img = np.full((WIN_H, WIN_W, 3), BG, np.uint8)
+        img = np.full((self.win_h, self.win_w, 3), BG, np.uint8)
         self._camera(img, view, hands, ctl)
-        self._panel(img, eng, ctl, hands, now)
-        self._bar(img, eng)
+        if self.layout == "stacked":
+            self._panel_stacked(img, eng, ctl, now)
+        else:
+            self._panel(img, eng, ctl, hands, now)
+        self._bar(img, eng, hands, ctl)
         if notice:
             card(img, CAM_X + 20, CAM_Y + C.CAM_VIEW_H // 2 - 30,
                  CAM_X + C.CAM_VIEW_W - 20, CAM_Y + C.CAM_VIEW_H // 2 + 30, CARD, ACCENT, 2)
@@ -170,8 +222,8 @@ class UI:
             text(img, f"{e.label}: {e.text()}", (c[0], c[1] - r - 10), 0.6, ACCENT, 2, center=True)
         elif mode == "pinch":
             label = {"volume": f"Volume {self.p.volume_db:+.1f} dB",
-                     "pitch": f"Pitch {self.p.semitone:+d} st",
-                     "both": f"{self.p.volume_db:+.1f} dB / {self.p.semitone:+d} st"
+                     "pitch": f"Pitch {self.semi_text()} st",
+                     "both": f"{self.p.volume_db:+.1f} dB / {self.semi_text()} st"
                      }.get(st.axis, "pinch: move fwd/back or up/down")
             text(img, label, (c[0], c[1] - 40), 0.6, (40, 140, 230), 2, center=True)
         elif st and st.dwell > 0:
@@ -205,10 +257,8 @@ class UI:
         text(img, lo, (cx - r, cy + 22), 0.42, MUTED, center=True)
         text(img, hi, (cx + r, cy + 22), 0.42, MUTED, center=True)
 
-    def _panel(self, img, eng, ctl, hands, now):
-        x0, y0 = PANEL_X, CAM_Y
-        x1, y1 = PANEL_X + C.PANEL_W, CAM_Y + C.CAM_VIEW_H
-        card(img, x0, y0, x1, y1)
+    def _focus(self):
+        """(title, value text, gauge position 0..1 or None, low label, high label)."""
         f = self.p.focus
         if f in self.p.effects:
             e = self.p.effects[f]
@@ -225,11 +275,80 @@ class UI:
             u = (self.p.volume_db - C.VOLUME_MIN_DB) / (C.VOLUME_MAX_DB - C.VOLUME_MIN_DB)
             lo, hi = f"{C.VOLUME_MIN_DB:+.0f} dB", f"{C.VOLUME_MAX_DB:+.0f} dB"
         elif f == "pitch":
-            title, value = "Pitch", f"{self.p.semitone:+d} semitones"
+            title, value = "Pitch", f"{self.semi_text()} semitones"
             u = (self.p.semitone - C.PITCH_MIN) / (C.PITCH_MAX - C.PITCH_MIN)
             lo, hi = f"{C.PITCH_MIN}", f"+{C.PITCH_MAX}"
         else:
             title, value, u, lo, hi = "Grip a cell to start", "", None, "", ""
+        return title, value, u, lo, hi
+
+    HINTS = ("grip a cell like a can, turn = knob",
+             "pinch + fwd/back = volume, up/down = pitch",
+             "snap over a cell = reset it, clap = reset all")
+
+    def semi_text(self):
+        """Pitch value as shown: two decimals when it moves continuously (realtime)."""
+        if self.p.pitch_continuous:
+            return f"{self.p.semitone:+.2f}"
+        return f"{int(self.p.semitone):+d}"
+
+    def _vol_pitch_cards(self, img, x, y, w):
+        """Two small cards (Volume, Pitch) side by side, each w wide, starting at (x, y)."""
+        f = self.p.focus
+        for i, (name, val, key) in enumerate((
+                ("Volume", f"{self.p.volume_db:+.1f} dB", "volume"),
+                ("Pitch", f"{self.semi_text()} st", "pitch"))):
+            bx = x + i * (w + 10)
+            card(img, bx, y, bx + w, y + 46, CARD, ACCENT if f == key else LINE, 2 if f == key else 1)
+            text(img, name, (bx + 10, y + 19), 0.45, MUTED)
+            text(img, val, (bx + 10, y + 39), 0.6, INK, 2)
+
+    def _pitch_warning(self, eng):
+        if eng.pitch_bank is not None and eng.pitch_bank.ready < eng.pitch_bank.total:
+            return f"pitch versions {eng.pitch_bank.ready}/{eng.pitch_bank.total} ready"
+        if eng.pitch_bank is not None and self.p.semitone != eng.cur_semi:
+            return f"(waiting for {self.semi_text()} st)"
+        return ""
+
+    def _event(self, img, ctl, now, x0, x1, y):
+        """Latest gesture event of the last 2 s, in a green card whose text baseline is y."""
+        recent = [(t, s) for (t, s) in ctl.events if now - t < 2.0]
+        if recent:
+            card(img, x0, y - 22, x1, y + 12, (225, 240, 228), ACCENT, 2)
+            text(img, clip_text(recent[-1][1], x1 - x0 - 24, 0.6, 2), (x0 + 12, y), 0.6, ACCENT, 2)
+
+    def _status(self, hands, ctl, eng=None):
+        log = "LOGGING [F]" if ctl.ftrace is not None else "[F] log"
+        pitch = f"  [P] {eng.pitch_mode}" if eng is not None else ""
+        return f"hands {len(hands)}  {self.fps:4.1f} fps  [D] debug  {log}{pitch}"
+
+    def _panel_stacked(self, img, eng, ctl, now):
+        x0, y0, x1, y1 = self.panel
+        card(img, x0, y0, x1, y1)
+        title, value, u, lo, hi = self._focus()
+        adjusting = any(s.mode != "idle" for s in ctl.states.values())
+        # left: what is being adjusted, with the gauge
+        lw = 250
+        text(img, "ADJUSTING" if adjusting else "LAST TOUCHED", (x0 + 16, y0 + 24), 0.45, MUTED)
+        text(img, clip_text(title, lw - 20, 0.75, 2), (x0 + 16, y0 + 52), 0.75, INK, 2)
+        cx, cy = x0 + lw // 2 + 4, y0 + 144
+        self._gauge(img, cx, cy, 70, u, lo, hi)
+        text(img, value, (cx, cy + 46), 0.8, ACCENT, 2, center=True)
+        cv2.line(img, (x0 + lw + 10, y0 + 14), (x0 + lw + 10, y1 - 14), LINE, 1, AA)
+        # right: volume / pitch, events, hints
+        rx0, rx1 = x0 + lw + 26, x1 - 16
+        self._vol_pitch_cards(img, rx0, y0 + 14, (rx1 - rx0 - 10) // 2)
+        warn = self._pitch_warning(eng)
+        if warn:
+            text(img, warn, (rx0, y0 + 78), 0.42, WARN)
+        self._event(img, ctl, now, rx0, rx1, y0 + 112)
+        for i, s in enumerate(self.HINTS):
+            text(img, clip_text(s, rx1 - rx0), (rx0, y0 + 152 + 18 * i), 0.42, MUTED)
+
+    def _panel(self, img, eng, ctl, hands, now):
+        x0, y0, x1, y1 = self.panel
+        card(img, x0, y0, x1, y1)
+        title, value, u, lo, hi = self._focus()
         adjusting = any(s.mode != "idle" for s in ctl.states.values())
         text(img, "ADJUSTING" if adjusting else "LAST TOUCHED", (x0 + 18, y0 + 28), 0.45, MUTED)
         text(img, title, (x0 + 18, y0 + 58), 0.8, INK, 2)
@@ -239,40 +358,31 @@ class UI:
 
         # volume / pitch cards
         by = cy + 78
-        w = (C.PANEL_W - 18 * 2 - 10) // 2
-        for i, (name, val, key) in enumerate((
-                ("Volume", f"{self.p.volume_db:+.1f} dB", "volume"),
-                ("Pitch", f"{self.p.semitone:+d} st", "pitch"))):
-            bx = x0 + 18 + i * (w + 10)
-            card(img, bx, by, bx + w, by + 46, CARD, ACCENT if f == key else LINE, 2 if f == key else 1)
-            text(img, name, (bx + 10, by + 19), 0.45, MUTED)
-            text(img, val, (bx + 10, by + 39), 0.6, INK, 2)
-        if eng.bank is not None and eng.bank.ready < eng.bank.total:
-            text(img, f"pitch versions {eng.bank.ready}/{eng.bank.total} ready",
+        self._vol_pitch_cards(img, x0 + 18, by, (C.PANEL_W - 18 * 2 - 10) // 2)
+        if eng.pitch_bank is not None and eng.pitch_bank.ready < eng.pitch_bank.total:
+            text(img, f"pitch versions {eng.pitch_bank.ready}/{eng.pitch_bank.total} ready",
                  (x0 + 18, by + 66), 0.42, WARN)
-        if eng.bank is not None and self.p.semitone != eng.cur_semi:
-            text(img, f"(waiting for {self.p.semitone:+d} st)", (x0 + 18, by + 84), 0.42, WARN)
+        if eng.pitch_bank is not None and self.p.semitone != eng.cur_semi:
+            text(img, f"(waiting for {self.semi_text()} st)", (x0 + 18, by + 84), 0.42, WARN)
 
         # hints / events
         y = y1 - 120
-        recent = [(t, s) for (t, s) in ctl.events if now - t < 2.0]
-        if recent:
-            card(img, x0 + 14, y - 30, x1 - 14, y + 4, (225, 240, 228), ACCENT, 2)
-            text(img, recent[-1][1], (x0 + 26, y - 8), 0.6, ACCENT, 2)
+        self._event(img, ctl, now, x0 + 14, x1 - 14, y - 8)
         y += 30
-        hint = ["grip a cell like a can, turn = knob",
-                "pinch + fwd/back = volume, up/down = pitch",
-                "snap over a cell = reset it, clap = reset all"]
-        for i, s in enumerate(hint):
+        for i, s in enumerate(self.HINTS):
             text(img, s, (x0 + 18, y + 20 * i), 0.42, MUTED)
-        log = "LOGGING [F]" if ctl.ftrace is not None else "[F] log"
-        text(img, f"hands {len(hands)}  {self.fps:4.1f} fps  [D] debug  {log}",
-             (x0 + 18, y1 - 14), 0.42, MUTED)
+        text(img, self._status(hands, ctl, eng), (x0 + 18, y1 - 14), 0.42, MUTED)
 
-    def _bar(self, img, eng):
-        x0, y0, x1, y1 = M, BAR_Y, WIN_W - M, BAR_Y + C.BAR_H
+    def _bar(self, img, eng, hands, ctl):
+        x0, y0, x1, y1 = self.bar
         card(img, x0, y0, x1, y1)
-        text(img, eng.name or "no audio loaded - Import WAV or press O", (x0 + 16, y0 + 18), 0.42, MUTED)
+        name = eng.name or "no audio loaded - Import WAV or press O"
+        if self.layout == "stacked":       # status moves here from the panel
+            status = self._status(hands, ctl, eng)
+            sw = text(img, status, (x1 - 16, y0 + 20), 0.42, MUTED, right=True)
+            text(img, clip_text(name, x1 - x0 - 32 - sw - 20), (x0 + 16, y0 + 20), 0.42, MUTED)
+        else:
+            text(img, name, (x0 + 16, y0 + 18), 0.42, MUTED)
         labels = {"import": "Import WAV", "play": "Pause" if eng.playing else "Play",
                   "record": "Stop rec" if eng.recording else "Record", "reset": "Reset all"}
         for name, (bx0, by0, bx1, by1) in self.buttons.items():

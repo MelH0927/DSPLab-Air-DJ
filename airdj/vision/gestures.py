@@ -249,8 +249,12 @@ class GestureController:
         if do_pitch:
             self.p.focus = "pitch"
             cont = st.semi0 + dy / C.PITCH_FULL_FRAC * C.PITCH_SEMIS_PER_FULL
-            if abs(cont - self.p.semitone) >= C.PITCH_HYST:
-                self.p.semitone = int(min(C.PITCH_MAX, max(C.PITCH_MIN, round(cont))))
+            cont = min(C.PITCH_MAX, max(C.PITCH_MIN, cont))
+            if self.p.pitch_continuous:          # realtime pitch: any value, glides
+                # detent at 0, so coming back lands on exactly 0 (clean, phase re-locked)
+                self.p.semitone = 0.0 if abs(cont) < C.PITCH_ZERO_DETENT else cont
+            elif abs(cont - self.p.semitone) >= C.PITCH_HYST:   # offline: whole semitones
+                self.p.semitone = int(round(cont))
         st.ctrl_raw, st.ctrl = rel, dy
         self._log(t, st, st.axis or "pinch", self.p.volume_db if st.axis == "volume" else self.p.semitone)
 

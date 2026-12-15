@@ -25,11 +25,14 @@ pip install -r requirements.txt
 
 python main.py                     # 載入 assets/demo_loop.wav
 python main.py 你的歌.wav           # 或指定音檔
+python main.py --layout stacked    # 展示用：視窗佔右半個螢幕，左半邊放簡報
+python main.py --pitch offline     # 改用預先算好的音高版本（執行中按 P 也能切換）
 ```
 
 - 第一次執行時，會自動下載 MediaPipe 手部模型（約 8 MB）到 `models/`。
 - macOS 要允許 Terminal 或 VS Code 使用相機（系統設定 → 隱私權與安全性 → 相機），設定後要重開那個 App。
-- 程式會自動跳過沒有畫面的鏡頭（例如 iPhone 的接續互通相機），也可以用 `--camera N` 指定鏡頭。
+- `--layout stacked`：鏡頭畫面在上、數值面板在中間、播放列在最下面。視窗大小依主螢幕自動算成半個螢幕，並移到右半邊（`--dock left` 放左半邊，`--dock none` 不移動）。鏡頭畫面會比較接近 4:3，所以左右兩側會裁掉一點。想預設就用這個版面，把 `config.py` 的 `LAYOUT` 改成 `"stacked"`。
+- 預設用 Mac 內建的 FaceTime 鏡頭，就算 iPhone 的接續互通相機在旁邊也不會抓到手機。內建鏡頭沒有畫面時，才改用第一個有畫面的鏡頭。也可以用 `--camera N` 指定鏡頭；不想優先用內建鏡頭，把 `config.py` 的 `CAMERA_PREFER_BUILTIN` 改成 `False`。
 - 不用鏡頭也能確認 DSP 是否正確：`python tools/verify_dsp.py`（12 項檢查，圖存在 `figures/`）。
 
 ---
@@ -89,7 +92,7 @@ python main.py 你的歌.wav           # 或指定音檔
 | 效果 | 作法 | 檔案 |
 |---|---|---|
 | Speed 0.75–1.5× | 小數讀取指標 p，每點加 s，用線性插值讀值；s > 1 時先用 8 階 Butterworth 低通濾到 Fs/(2s) 以下，避免混疊 | `speed.py` |
-| Pitch −4～+4 半音 | 自己寫的 phase vocoder：STFT 後做帶相位補償的時間伸縮（長度變成 P 倍），再用 `resample_poly` 重取樣回原長度。載入時在背景用多個 process 預先算好 8 個版本，存在 `.cache/`；切換時從同一個播放位置交叉淡化 | `pitch.py` |
+| Pitch −4～+4 半音 | 自己寫的 phase vocoder：時間伸縮成 P 倍長度（相位依每個 bin 的真實頻率推進），再重取樣回原長度。**realtime（預設）**：每 512 點做一次，synthesis hop 依目前的音高變動，再用 windowed sinc 重取樣，延遲約 47 ms；回到 0 半音時會淡回原訊號並重新對齊相位，所以 0 半音和原曲逐點相同。**offline**（`--pitch offline` 或按 `P`）：載入時在背景預先算好 8 個版本存進 `.cache/`，用 `resample_poly` 重取樣，切換時交叉淡化 | `realtime_pitch.py`、`pitch.py` |
 | Saturation 1–4× | y = tanh(g·x)，以輸入 0.5 為基準對齊輸出位準 | `effects.py` |
 | Distortion 1–8× | y = clip(g·x, ±0.45)，以同樣方式對齊位準 | `effects.py` |
 | Wah-wah 350–2500 Hz | 二階 IIR 帶通（RBJ，Q = 2）。中心頻率用對數刻度，每 64 點平滑一次並更新係數，保留濾波器狀態 | `effects.py` |
@@ -127,9 +130,11 @@ airdj/
   audio/engine.py           即時音訊引擎（sounddevice）、效果串接、錄音
   audio/effects.py          Reverb / Delay / Saturation / Distortion / Wah / Volume
   audio/speed.py            變速讀取與抗混疊
-  audio/pitch.py            Phase vocoder 與音高版本的背景計算
+  audio/realtime_pitch.py   串流 phase vocoder（realtime 模式）
+  audio/pitch.py            Phase vocoder 與音高版本的背景計算（offline 模式）
 tools/
   verify_dsp.py             DSP 驗證與報告用圖
+  verify_realtime_pitch.py  realtime 音高的頻率、0 半音還原、延遲、切換模式檢查
   analyze_recording.py      錄音前後的波形與時頻圖、手勢平滑（抖動）分析
   make_demo_wav.py          產生測試用的 32 秒 loop（assets/demo_loop.wav）
   make_listening_demos.py   試聽檔：Speed 抗混疊前後、音高倍率 vs 頻移（figures/audio/）

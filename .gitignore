@@ -26,3 +26,5 @@ music/
 
 # gesture test recordings (screen captures, large)
 snap and clap/
+# presentation decks (large binaries, shared outside git)
+*.key

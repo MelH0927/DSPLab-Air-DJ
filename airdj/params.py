@@ -59,7 +59,8 @@ class Params:
                         for (k, lab, lo, hi, d, u, lg) in C.EFFECTS}
         self.order = [e[0] for e in C.EFFECTS]
         self.volume_db = 0.0
-        self.semitone = 0
+        self.semitone = 0          # float in realtime pitch mode, int in offline mode
+        self.pitch_continuous = True   # set by the audio engine from its pitch mode
         self.focus = None          # key of the item shown in the big gauge
         self.reset_serial = 0      # bumped on reset-all so the audio side can clear state
 

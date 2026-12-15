@@ -14,7 +14,7 @@ import numpy as np
 from . import config as C
 from .audio.engine import AudioEngine
 from .params import Params
-from .ui import UI
+from .ui import UI, stacked_view_size
 from .vision.gestures import GestureController
 from .vision.tracker import HandTracker
 
@@ -78,16 +78,61 @@ def _try_camera(idx, seconds=1.5):
     return None
 
 
-def open_camera(index=None):
-    """Use the given index, or try 0..3 and take the first camera that shows a picture.
+BUILTIN_TYPES = ("AVCaptureDeviceTypeBuiltInWideAngleCamera",)
+BUILTIN_NAMES = ("facetime", "built-in", "macbook")
 
-    On a Mac with an iPhone nearby, index 0 is often Continuity Camera, which may
-    deliver only black frames; the built-in FaceTime camera then becomes index 1.
+
+def mac_cameras():
+    """[(uniqueID, name, deviceType)] in OpenCV's index order, or [] if unknown.
+
+    OpenCV's AVFoundation backend numbers the cameras by taking
+    devicesWithMediaType(video) + devicesWithMediaType(muxed) sorted by uniqueID;
+    this lists them the same way, so position i here = cv2.VideoCapture(i).
+    """
+    if sys.platform != "darwin":
+        return []
+    js = ('ObjC.import("AVFoundation"); var D = $.NSClassFromString("AVCaptureDevice");'
+          'D.devicesWithMediaType("vide").js.concat(D.devicesWithMediaType("muxx").js)'
+          '.map(function (d) { return [d.uniqueID.js, d.localizedName.js, d.deviceType.js]'
+          '.join("\\t"); }).join("\\n")')
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js],
+                           capture_output=True, text=True, timeout=5)
+        cams = [tuple(line.split("\t")) for line in r.stdout.splitlines() if line.count("\t") == 2]
+    except Exception:
+        return []
+    return sorted(cams)
+
+
+def builtin_camera():
+    """(index, name) of the Mac's own camera, or None (not a Mac / not found)."""
+    cams = mac_cameras()
+    for i, (_, name, kind) in enumerate(cams):
+        if kind in BUILTIN_TYPES or any(s in name.lower() for s in BUILTIN_NAMES):
+            return i, name
+    return None
+
+
+def open_camera(index=None):
+    """Use the given index; else the Mac's built-in camera if it shows a picture;
+    else try 0..3 and take the first camera that shows a picture.
+
+    On a Mac with an iPhone nearby, Continuity Camera also appears as a camera and
+    can take index 0, so "first camera" alone would often pick the phone.
     """
     if index is not None:
         cap = _try_camera(index, seconds=3.0)
         print(f"[camera] using camera {index}" + ("" if cap else " (no picture yet)"))
         return cap or cv2.VideoCapture(index)
+    if C.CAMERA_PREFER_BUILTIN:
+        found = builtin_camera()
+        if found:
+            idx, name = found
+            cap = _try_camera(idx, seconds=3.0)
+            if cap is not None:
+                print(f"[camera] using camera {idx} ({name})")
+                return cap
+            print(f"[camera] built-in camera {idx} ({name}) shows no picture, trying others")
     for idx in range(4):
         cap = _try_camera(idx)
         if cap is not None:
@@ -98,19 +143,64 @@ def open_camera(index=None):
     return cv2.VideoCapture(0)
 
 
+def screen_area():
+    """Usable area of the main screen in points, (x, y_top, w, h), without the menu bar
+    and Dock; None if it cannot be read (only implemented on macOS)."""
+    if sys.platform != "darwin":
+        return None
+    js = ('ObjC.import("AppKit"); var s = $.NSScreen.mainScreen, f = s.frame, v = s.visibleFrame;'
+          '[v.origin.x, f.size.height - v.origin.y - v.size.height, v.size.width, v.size.height]'
+          '.join(" ")')
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js],
+                           capture_output=True, text=True, timeout=5)
+        x, y, w, h = (int(float(v)) for v in r.stdout.split())
+        return x, y, w, h
+    except Exception:
+        return None
+
+
+def setup_stacked(dock):
+    """Size the camera view so the stacked window fills half the screen; return its
+    top-left position on screen (or None to leave the window where it opens)."""
+    area = screen_area()
+    if area:
+        sx, sy, sw, sh = area
+        win_w, win_h = sw // 2, sh - C.TITLE_BAR_H
+    else:
+        sx = sy = sw = 0
+        win_w, win_h = C.STACK_FALLBACK
+    C.CAM_VIEW_W, C.CAM_VIEW_H = stacked_view_size(win_w, win_h)
+    print(f"[layout] stacked, {win_w} x {win_h} window, camera view "
+          f"{C.CAM_VIEW_W} x {C.CAM_VIEW_H}" + ("" if area else " (screen size unknown)"))
+    if not area or dock == "none":
+        return None
+    return (sx + sw - win_w if dock == "right" else sx), sy
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Air DJ - camera controlled audio effects")
     ap.add_argument("audio", nargs="?", help="audio file to load at start (WAV recommended)")
     ap.add_argument("--camera", type=int, default=C.CAMERA_INDEX,
-                    help="camera index (default: first camera that shows a picture)")
+                    help="camera index (default: the Mac's built-in camera)")
     ap.add_argument("--device", default=None, help="audio output device index or name")
+    ap.add_argument("--layout", choices=("side", "stacked"), default=C.LAYOUT,
+                    help="side: camera left, panel right; stacked: camera on top, panel "
+                         "below, window = half the screen (default: %(default)s)")
+    ap.add_argument("--dock", choices=("right", "left", "none"), default=C.DOCK,
+                    help="stacked layout: which half of the screen (default: %(default)s)")
+    ap.add_argument("--pitch", choices=("realtime", "offline"), default=C.PITCH_MODE,
+                    help="realtime: streaming phase vocoder; offline: pre-rendered -4..+4 "
+                         "versions (default: %(default)s; P switches while running)")
     args = ap.parse_args(argv)
     if args.device is not None:
         C.OUTPUT_DEVICE = int(args.device) if args.device.isdigit() else args.device
+    win_pos = setup_stacked(args.dock) if args.layout == "stacked" else None
 
     params = Params()
-    eng = AudioEngine(params)
-    ui = UI(params)
+    eng = AudioEngine(params, args.pitch)
+    print(f"[pitch] {args.pitch}")
+    ui = UI(params, args.layout)
     ctl = GestureController(params, ui.cell_of, C.CAM_VIEW_H)
     tracker = HandTracker(num_hands=2)
     eng.start()
@@ -173,6 +263,12 @@ def main(argv=None):
         print(f"[features] saved {path} ({len(rows)} rows)")
         ctl.events.append((time.monotonic(), f"Saved {path.name}"))
 
+    def toggle_pitch_mode():
+        mode = "offline" if eng.pitch_mode == "realtime" else "realtime"
+        eng.set_pitch_mode(mode)
+        print(f"[pitch] {mode}")
+        ctl.events.append((time.monotonic(), f"Pitch: {mode}"))
+
     def on_mouse(event, x, y, flags, _):
         if event != cv2.EVENT_LBUTTONDOWN:
             return
@@ -192,6 +288,7 @@ def main(argv=None):
     cap = open_camera(args.camera)
     cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(WIN, on_mouse)
+    placed = win_pos is None
     t0 = time.monotonic()
     blank = np.full((C.CAM_VIEW_H, C.CAM_VIEW_W, 3), 40, np.uint8)
 
@@ -212,6 +309,9 @@ def main(argv=None):
             ctl.update(hands, t)
             img = ui.draw(view, hands, ctl, eng, notice)
             cv2.imshow(WIN, img)
+            if not placed:               # after the first imshow, so the window has its size
+                cv2.moveWindow(WIN, *win_pos)
+                placed = True
             k = cv2.waitKey(1) & 0xFF
             if k in (ord("q"), 27):
                 break
@@ -228,6 +328,8 @@ def main(argv=None):
                 ui.debug = not ui.debug
             elif k == ord("f"):
                 toggle_features()
+            elif k == ord("p"):
+                toggle_pitch_mode()
             elif k in (ord(","), ord(".")) and eng.length:
                 step = (-5 if k == ord(",") else 5) * C.FS
                 eng.seek((eng.pos + step) / eng.length)
