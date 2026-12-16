@@ -47,7 +47,7 @@ python main.py --pitch offline     # 改用預先算好的音高版本（執行�
  主迴圈（約 30 fps，跟著鏡頭）                       音訊 callback（每 512 點 ≈ 11.6 ms）
  ───────────────────────────                          ─────────────────────────────────────
  鏡頭畫面 → 左右鏡像、裁切                             讀取 Params 中最新的目標值
-   → MediaPipe 21 個手部關鍵點                         → 從對應音高版本，依速度讀樣本
+   → MediaPipe 21 個手部關鍵點                         → 依速度讀樣本 → Pitch（串流 phase vocoder）
    → 手部特徵（掌心、掌寬、彎曲度…）                    → Saturation → Distortion → Wah-wah
    → 手勢狀態機          ── 寫入 ──►  Params  ── 讀取 ──►  → Delay → Reverb → Volume
    → 繪製介面                                          → Limiter → 喇叭／耳機（sounddevice）
@@ -92,7 +92,7 @@ python main.py --pitch offline     # 改用預先算好的音高版本（執行�
 | 效果 | 作法 | 檔案 |
 |---|---|---|
 | Speed 0.75–1.5× | 小數讀取指標 p，每點加 s，用線性插值讀值；s > 1 時先用 8 階 Butterworth 低通濾到 Fs/(2s) 以下，避免混疊 | `speed.py` |
-| Pitch −4～+4 半音 | 自己寫的 phase vocoder：時間伸縮成 P 倍長度（相位依每個 bin 的真實頻率推進），再重取樣回原長度。**realtime（預設）**：每 512 點做一次，synthesis hop 依目前的音高變動，再用 windowed sinc 重取樣，延遲約 47 ms；回到 0 半音時會淡回原訊號並重新對齊相位，所以 0 半音和原曲逐點相同。**offline**（`--pitch offline` 或按 `P`）：載入時在背景預先算好 8 個版本存進 `.cache/`，用 `resample_poly` 重取樣，切換時交叉淡化 | `realtime_pitch.py`、`pitch.py` |
+| Pitch −4～+4 半音 | 自己寫的 phase vocoder：先 time-stretch 成 P = 2^(p/12) 倍長（音高不變），再重取樣回原長度（所有頻率 ×P）。預設 **realtime**：邊播邊算，可連續調整，延遲 46.7 ms。另有 **offline**：載入時預先算好整數半音的版本。演算法和兩者比較見下一節 | `realtime_pitch.py`、`pitch.py` |
 | Saturation 1–4× | y = tanh(g·x)，以輸入 0.5 為基準對齊輸出位準 | `effects.py` |
 | Distortion 1–8× | y = clip(g·x, ±0.45)，以同樣方式對齊位準 | `effects.py` |
 | Wah-wah 350–2500 Hz | 二階 IIR 帶通（RBJ，Q = 2）。中心頻率用對數刻度，每 64 點平滑一次並更新係數，保留濾波器狀態 | `effects.py` |
@@ -109,6 +109,56 @@ python main.py --pitch offline     # 改用預先算好的音高版本（執行�
 - Wah-wah 頻帶有沒有跟著移動
 - Volume 的斜坡
 - Limiter：+6 dB 時沒有樣本超過 1，小訊號不被改動
+
+### Pitch：即時（realtime）phase vocoder（`airdj/audio/realtime_pitch.py`）
+
+**基本想法**：要把音高提高 p 半音、長度不變，可以分成兩步：
+
+1. 用 phase vocoder 把聲音 time-stretch 成 P = 2^(p/12) 倍長，音高不變；
+2. 把拉長的聲音以 P 倍速播放（重取樣），長度回到原本，所有頻率都乘上 P。
+
+offline 版本對整首歌各做一次這兩步。realtime 版本把兩步拆成每 512 點（一個 hop，h = 512）做一次：
+**每吃進 h 點，先產生 step = h·P 點「拉長但音高不變」的聲音，再把這 step 點壓回 h 點輸出。**
+參數：N = 2048（Hann window），h = 512，Fs = 44.1 kHz，一個 bin 是 21.5 Hz。
+
+每個 hop m 的步驟：
+
+| 步驟 | 做法 |
+|---|---|
+| 0. 決定這個 hop 的 step | 目前的音高 p 每個 hop 往目標值走 35 %（`PITCH_GLIDE`，時間常數約 27 ms），所以手勢一幀一幀跳也不會有階梯。step = round(h·2^(p/12) + r)，r 是上一次四捨五入留下的餘數，下一次補回去，所以平均下來 step 剛好等於 h·P，小數半音也準。例：+4 半音 step = 645，−4 半音 step = 406 |
+| 1. 分析（STFT） | 把 h 個新樣本推進長度 N 的緩衝區，乘 Hann window 後做 rFFT，得到每個 bin 的大小 \|X_k\| 和相位 ∠X_k。analysis hop 固定是 h |
+| 2. 相位推進 | 每個 bin 在 h 點內「預期」會轉 ω_k·h = 2πkh/N。實際的相位差扣掉預期值，wrap 到 [−π, π]，得到偏差 δ_k，所以這個 bin 真正的頻率是 ω_k + δ_k/h。合成時這一幀要放在上一幀之後 step 點，相位就要推進 φ_k[m] = φ_k[m−1] + (ω_k·h + δ_k)·step/h。這樣每個正弦波在相鄰兩幀的接縫上相位連續，疊起來才不會互相抵消（`tools/plot_pitch_figures.py` 有畫出不推進相位時的結果） |
+| 3. 合成（overlap-add） | irFFT(\|X_k\|·e^{jφ_k}) 再乘一次 Hann window，疊加到輸出緩衝區，同時累加 window²，輸出前除以它（weighted overlap-add，任何 step 都能正規化）。每個 hop 取出最前面 step 點，緩衝區往前移 step 點 |
+| 4. 重取樣 step → h | 在 n·step/h（n = 0…h−1）的位置讀值，用 24 tap 的 windowed sinc 內插。step > h（升調）時 sinc 的截止頻率降到 h/step，先濾掉會混疊的高頻。內插中心延後 12 點，讓所有 tap 都只用到過去的樣本。step 點變 h 點，頻率就乘上 step/h = P。step = h 時這一步只是延遲 |
+| 5. 回到 0 半音 | 調過音高後，每個 bin 的合成相位和分析相位之間會留下各自不同的偏移。回到 0 半音時，這些偏移不會消失，效果像一個每個 bin 相位都亂掉的 all-pass，鼓聲等瞬態會糊掉約 10 ms。所以音高穩定停在 0 時：輸出用 4 個 hop 淡回延遲相同的原訊號，同時把合成相位重設成分析相位（re-lock）。再過 N/h = 4 個 hop，overlap-add 緩衝區裡就只剩重設後的幀，vocoder 輸出和原訊號逐點相同（差異 −300 dB）。之後再動音高，就直接從 vocoder 開始，不用再淡入。捏合調音高時 0 附近有 ±0.15 半音的吸附區（`PITCH_ZERO_DETENT`），讓手放回原位時一定會觸發 re-lock |
+| 6. 跳轉／開始播放 | 先把播放位置前面 N + h 點送進去「暖機」，所以跳轉後不會有 47 ms 的靜音 |
+
+- **延遲**：分析幀 N = 2048 點 + sinc 的 12 點 − 1 = 2059 點 = **46.7 ms**（`tools/verify_realtime_pitch.py` 實測）。0 半音時原訊號也延遲同樣的量，所以切換時不會跳。
+- **運算量**：每個 512 點區塊 p95 0.31 ms、最多 0.64 ms，預算是 11.6 ms（這台 Mac 實測）。
+- **準確度**：440 Hz 正弦波，−4 半音 349.24 Hz（理論 349.23），+0.5 半音 452.87 Hz（理論 452.89），+4 半音 554.48 Hz（理論 554.37）；從 −4 連續滑到 +4 時頻率一路單調上升。
+
+### Pitch：realtime vs. 預先計算（offline）
+
+兩種模式用同一個 phase vocoder 原理、同樣的 N、h 和 window。執行中按 `P` 可以切換（一個區塊的交叉淡化），方便現場 A/B 比較。
+
+最大的差別在「哪一邊的 hop 是固定的」：
+- **offline**：synthesis hop 固定是 h。analysis 位置每次前進 h/P，會落在兩幀之間，所以 \|X\| 要在相鄰兩幀之間線性內插。因為整首歌都已經在記憶體裡，可以用前後的幀（non-causal）。
+- **realtime**：analysis hop 固定是 h，只用已經收到的樣本（causal）。改成讓 synthesis hop（step）跟著音高變，所以 P 每個 hop 都可以不同，不用內插大小。
+
+| | realtime（預設） | offline（`--pitch offline` 或按 `P`） |
+|---|---|---|
+| 什麼時候算 | 播放時，在 audio callback 裡每 512 點算一次 | 載入時，用 2 個背景 process 算出 −4…+4 共 8 個版本，存進 `.cache/` |
+| 音高解析度 | 連續（小數半音），0 附近 ±0.15 半音吸附 | 只有整數半音，用 0.62 半音的遲滯避免在兩個半音之間來回跳 |
+| 改變音高時 | 每個 hop 滑過去（τ ≈ 27 ms），中間的音高都聽得到 | 在兩個版本之間交叉淡化一個區塊（11.6 ms），是跳過去的 |
+| 延遲 | 整條訊號晚 46.7 ms（約 1.4 個鏡頭幀） | 0（只是讀陣列） |
+| 載入後要等多久 | 0，任何音檔馬上能調 | 30 秒的音檔約 3 秒，時間和歌長成正比；還沒算好的版本不能用。同一首歌下次直接讀快取 |
+| 記憶體 | 幾個長度 2048 的緩衝區 | 8 份完整音檔（float32）：每秒音檔約 1.4 MB，4 分鐘的歌約 340 MB，磁碟快取也一樣大 |
+| 播放時 CPU | 每區塊 p95 0.31 ms | 幾乎 0 |
+| 重取樣 | 24 tap windowed sinc，比例每個 hop 可以不同 | `resample_poly`（polyphase FIR，比例近似成分母 ≤ 200 的分數），整首一次做完，濾波器較長 |
+| 0 半音 | 淡回原訊號並 re-lock 相位，和（延遲後的）原訊號逐點相同 | 直接用原始陣列 |
+| 適合 | 現場展示、連續的手勢、換歌馬上能用 | 想要零延遲，或需要和 realtime 對照時 |
+
+我們選 realtime 當預設：47 ms 延遲和一個鏡頭幀（33 ms）差不多，手勢本身的偵測和平滑延遲更大，聽起來不明顯；換來的是音高可以連續滑動、換歌不用等、記憶體不會隨歌長增加。
 
 ---
 
@@ -139,6 +189,8 @@ tools/
   make_demo_wav.py          產生測試用的 32 秒 loop（assets/demo_loop.wav）
   make_listening_demos.py   試聽檔：Speed 抗混疊前後、音高倍率 vs 頻移（figures/audio/）
   plot_reverb_ir.py         Reverb 脈衝響應的時域／頻域圖與試聽檔
+  plot_slide_figures.py     簡報用的各效果時域／頻域圖（figures/slides/）
+  plot_pitch_figures.py     簡報用的 realtime pitch 分步驟圖（切幀、FFT、相位推進、overlap-add、重取樣）
 assets/demo_loop.wav
 ```
 
@@ -149,7 +201,7 @@ assets/demo_loop.wav
 ## 給組員的開發說明
 
 - **調門檻**：只改 `airdj/config.py`。改之前先在 app 裡按 `D` 看實際數值。改了哪些、為什麼，請寫在 commit 訊息裡，之後寫報告比較好整理。
-- **改了 DSP**：改完先跑 `python tools/verify_dsp.py`，確認 12 項都 PASS。
+- **改了 DSP**：改完先跑 `python tools/verify_dsp.py`，確認 12 項都 PASS。改了 realtime pitch 再跑 `python tools/verify_realtime_pitch.py`（頻率、0 半音還原、延遲、切換模式、每區塊耗時）。
 - **新增效果**：
   1. 在 `effects.py` 寫一個有 `process(x, ...)` 的類別（自己保存狀態，x 是一個區塊）。
   2. 在 `engine.py` 的 `render_block` 把它接進效果串。

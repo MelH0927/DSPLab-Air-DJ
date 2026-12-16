@@ -6,7 +6,8 @@ Filter shape (impulse response h[n] / |H(f)|): volume, reverb, delay, wah-wah.
 Signal (220 Hz sine in -> out, waveform / spectrum): saturation, distortion.
 Speed (resampling): one panel, read pointer with linear interpolation.
 All numbers come from airdj/config.py and airdj/audio/effects.py.
-Writes figures/slides/<effect>.png. The formulas live in figures/slides/formulas.md,
+Writes figures/slides/<effect>.png (side by side) and
+figures/slides/vertical/<effect>.png (stacked). The formulas live in figures/slides/formulas.md,
 so the figures carry only panel titles and data labels.
 """
 import sys
@@ -25,8 +26,13 @@ from airdj.audio.effects import (make_reverb_ir, bandpass_coeffs,  # noqa: E402
                                  saturate, hard_clip)
 
 FS = C.FS
-OUT = ROOT / "figures" / "slides"
-OUT.mkdir(parents=True, exist_ok=True)
+SLIDES = ROOT / "figures" / "slides"
+# layout -> (output folder, two-panel figsize, one-panel figsize)
+LAYOUTS = {
+    "horizontal": (SLIDES, (13, 4.6), (6.5, 4.6)),               # time left, frequency right
+    "vertical": (SLIDES / "vertical", (7.2, 7.2), (7.2, 3.9)),   # time top, frequency bottom
+}
+LAYOUT = "horizontal"
 
 # palette: categorical slots 1-3 + neutral gray for the input / reference
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
@@ -44,16 +50,20 @@ plt.rcParams.update({
 
 
 def new_fig():
-    """Time domain on the left, frequency domain on the right."""
-    fig, (top, bot) = plt.subplots(1, 2, figsize=(13, 4.6))
+    """Time domain first (left / top), frequency domain second (right / bottom)."""
+    _, size, _ = LAYOUTS[LAYOUT]
+    rows, cols = (1, 2) if LAYOUT == "horizontal" else (2, 1)
+    fig, (top, bot) = plt.subplots(rows, cols, figsize=size)
     return fig, top, bot
 
 
 def save(fig, name):
-    fig.tight_layout(w_pad=3.0)
-    fig.savefig(OUT / f"{name}.png", dpi=300)
+    out = LAYOUTS[LAYOUT][0]
+    out.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout(w_pad=3.0, h_pad=2.2)
+    fig.savefig(out / f"{name}.png", dpi=300)
     plt.close(fig)
-    print("wrote", OUT / f"{name}.png")
+    print("wrote", out / f"{name}.png")
 
 
 def log_freq_axis(ax, lo=20, hi=20000):
@@ -258,7 +268,7 @@ def distortion():
 # ------------------------------------------------------------------ Speed (resampling)
 def speed():
     s = 1.5
-    fig, top = plt.subplots(figsize=(6.5, 4.6))             # one panel: same size as half a figure
+    fig, top = plt.subplots(figsize=LAYOUTS[LAYOUT][2])     # one panel: same size as half a figure
     n = np.arange(0, 22)
     x = np.sin(2 * np.pi * n / 16)
     k = np.arange(0, 14)
@@ -283,10 +293,11 @@ def speed():
 
 
 if __name__ == "__main__":
-    volume()
-    reverb()
-    delay()
-    wah()
-    saturation()
-    distortion()
-    speed()
+    for LAYOUT in LAYOUTS:
+        volume()
+        reverb()
+        delay()
+        wah()
+        saturation()
+        distortion()
+        speed()
