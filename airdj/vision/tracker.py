@@ -4,6 +4,9 @@ Landmark indices: 0 wrist, 4 thumb tip, 5/9/13/17 index/middle/ring/pinky MCP,
 8/12/16/20 index/middle/ring/pinky tip.
 """
 import math
+##################
+from pathlib import Path
+##################
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -85,7 +88,8 @@ class HandTracker:
         ensure_model()
         self._mp = mp
         opts = vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(C.MODEL_PATH)),
+            # base_options=BaseOptions(model_asset_path=str(C.MODEL_PATH)),
+            base_options=BaseOptions(model_asset_buffer=Path(C.MODEL_PATH).read_bytes()),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=num_hands,
             min_hand_detection_confidence=0.5,

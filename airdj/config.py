@@ -22,21 +22,15 @@ OUTPUT_DEVICE = None  # None = system default; or an index/name from `python -m 
 AUDIO_LATENCY = 0.06  # s of output buffering (raise to 0.1 if you hear crackles)
 
 SPEED_MIN, SPEED_MAX = 0.75, 1.5
-VOLUME_MIN_DB, VOLUME_MAX_DB = -24.0, 6.0    # above 0 dB the limiter keeps peaks below 1
+VOLUME_MIN_DB, VOLUME_MAX_DB = -24.0, 0.0
 VOLUME_RAMP_S = 0.020          # 20 ms gain ramp
-LIMIT_THRESHOLD = 0.9          # limiter: block peaks are brought down to this
-LIMIT_RELEASE_S = 0.15         # how fast the gain returns after a loud passage
 PITCH_MIN, PITCH_MAX = -4, 4   # semitones
 PITCH_XFADE = BLOCK            # crossfade length when switching pitch versions
-PITCH_MODE = "realtime"        # "realtime": streaming phase vocoder (~47 ms delay);
-                               # "offline": pre-rendered -4..+4 versions (P toggles in the app)
 
-# Phase vocoder (both modes)
+# Phase vocoder used to pre-render the pitch versions
 PV_NFFT = 2048
 PV_HOP = 512
-PITCH_WORKERS = 2              # offline mode: parallel processes for pre-rendering
-PITCH_GLIDE = 0.35             # realtime: fraction of the way to the target per hop (tau ~27 ms)
-PITCH_RELOCK_HOPS = 4          # realtime: hops of crossfade to the dry signal back at 0 st
+PITCH_WORKERS = 2              # parallel processes for pre-rendering
 
 REVERB_IR_S = 0.6
 REVERB_EARLY = [(0.012, 0.70), (0.024, -0.55), (0.038, 0.45)]  # (time s, amplitude)
@@ -64,24 +58,12 @@ EFFECTS = [
 GRID_COLS, GRID_ROWS = 2, 3
 
 # ---------------------------------------------------------------- camera / UI
-CAMERA_INDEX = None    # None = auto (see CAMERA_PREFER_BUILTIN); or a number, as in --camera N
-CAMERA_PREFER_BUILTIN = True   # auto: use the Mac's own camera, not an iPhone (Continuity Camera);
-                               # False = first camera that shows a picture
+CAMERA_INDEX = None    # None = auto: first camera that shows a picture
 CAMERA_W, CAMERA_H = 1280, 720
-CAM_VIEW_W, CAM_VIEW_H = 880, 495   # camera area inside the window ("side" layout)
+CAM_VIEW_W, CAM_VIEW_H = 880, 495   # camera area inside the window
 PANEL_W = 380
 BAR_H = 90
 MARGIN = 12
-
-# Window layout. "side": camera left, panel right (proposal Fig. 2).
-# "stacked": camera on top, panel below, transport bar at the bottom; the window is
-# sized to half the screen and docked to one side (slides on the other half for a demo).
-LAYOUT = "side"
-DOCK = "right"                 # stacked layout: "right", "left" or "none" (don't move)
-STACK_PANEL_H = 200            # height of the value panel under the camera
-STACK_BAR_H = 104              # transport bar, two rows
-TITLE_BAR_H = 28               # macOS window title bar, subtracted from the screen height
-STACK_FALLBACK = (735, 808)    # window size if the screen size cannot be read
 
 # ---------------------------------------------------------------- gestures
 SMOOTH_N = 3            # moving-average length for control values (frames)
@@ -108,8 +90,7 @@ VOL_DEADZONE_REL = 0.03
 VOL_SIDE_TURN_TOL = 0.22           # palm width/length ratio change that freezes volume
 PITCH_FULL_FRAC = 0.18             # 18 % of view height -> 4 semitones
 PITCH_SEMIS_PER_FULL = 4.0
-PITCH_HYST = 0.62                  # offline pitch: leave a semitone only when 0.62 st past it
-PITCH_ZERO_DETENT = 0.15           # realtime pitch: |value| below this snaps to exactly 0
+PITCH_HYST = 0.62                  # leave a semitone only when 0.62 st past it
 AXIS_LOCK_VOL_REL = 0.07           # ~3 dB of motion claims the volume axis
 AXIS_LOCK_PITCH_FRAC = 0.05        # ~1 semitone of motion claims the pitch axis
 

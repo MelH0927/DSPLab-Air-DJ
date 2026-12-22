@@ -1,11 +1,7 @@
 """Real-time audio engine: transport + chain, run inside the sounddevice callback.
 
 Per 512-sample block:
-  read (speed) -> pitch  ->  Saturation -> Distortion -> Wah-wah -> Delay -> Reverb -> Volume -> Limiter
-
-Two pitch modes (config.PITCH_MODE, switchable while playing with set_pitch_mode):
-  realtime: the speed-read source goes through a streaming phase vocoder (realtime_pitch.py)
-  offline:  the speed reader reads one of the pre-rendered -4..+4 versions (pitch.py)
+  read (speed) -> streaming pitch  ->  Saturation -> Distortion -> Wah-wah -> Delay -> Reverb -> Volume
 """
 import datetime as dt
 import threading
@@ -16,8 +12,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from .. import config as C
-from .effects import Delay, Limiter, Reverb, Volume, Wah, Waveshaper, hard_clip, saturate
-from .pitch import PitchBank
+from .effects import Delay, Reverb, Volume, Wah, Waveshaper, hard_clip, saturate
 from .realtime_pitch import StreamingPitch
 from .speed import SpeedReader
 
@@ -36,21 +31,15 @@ def load_audio(path, fs=C.FS):
 
 
 class AudioEngine:
-    def __init__(self, params, pitch_mode=None):
+    def __init__(self, params):
         self.p = params
         self.fs = C.FS
-        self.pitch_mode = pitch_mode or C.PITCH_MODE
-        params.pitch_continuous = self.pitch_mode == "realtime"
         self.source = None
-        self.bank = None              # offline mode only, built on first use
-        self.stream_pitch = StreamingPitch()
-        self.rt_reader = SpeedReader()
-        self._fade_from = None        # pitch mode to crossfade out of in the next block
         self.name = ""
         self.length = 0
         self.pos = 0.0
         self.playing = False
-        self.cur_semi = 0
+        self.pitch = StreamingPitch()
         self.reader = SpeedReader()
         self._build_chain()
         self._reset_serial = params.reset_serial
@@ -69,23 +58,17 @@ class AudioEngine:
         self.delay = Delay()
         self.reverb = Reverb()
         self.vol = Volume()
-        self.limiter = Limiter()
 
     # ------------------------------------------------------------ transport
     def load(self, path):
         x = load_audio(path)
         with self._lock:
             self.playing = False
-            if self.bank:
-                self.bank.close()
             self.source = x
-            self.bank = PitchBank(x) if self.pitch_mode == "offline" else None
             self.length = len(x)
             self.pos = 0.0
-            self.cur_semi = 0
+            self.pitch.reset()
             self.reader = SpeedReader()
-            self._prime_realtime()
-            self._fade_from = None
             self._build_chain()
             self.name = Path(path).name
 
@@ -98,43 +81,7 @@ class AudioEngine:
             with self._lock:
                 self.pos = max(0.0, min(1.0, frac)) * (self.length - 1)
                 self.reader.reset()
-                self._prime_realtime()
-
-    def set_pitch_mode(self, mode):
-        """Switch between "realtime" and "offline" pitch; crossfades over one block."""
-        if mode == self.pitch_mode:
-            return
-        bank = self.bank
-        if mode == "offline" and bank is None and self.source is not None:
-            bank = PitchBank(self.source)     # outside the lock: may read the disk cache
-        with self._lock:
-            self.bank = bank
-            if mode == "realtime":
-                self._prime_realtime()
-            else:
-                self.reader = SpeedReader()
-                self.cur_semi = 0 if bank is None else self.cur_semi
-            self._fade_from = self.pitch_mode if self.source is not None else None
-            self.pitch_mode = mode
-            self.p.pitch_continuous = mode == "realtime"
-            if mode == "offline":                 # only whole-semitone versions exist
-                self.p.semitone = int(round(self.p.semitone))
-
-    @property
-    def pitch_bank(self):
-        """The pre-rendered versions if they are in use (offline mode), else None."""
-        return self.bank if self.pitch_mode == "offline" else None
-
-    def _prime_realtime(self):
-        """Fill the streaming vocoder with the audio just before the play position."""
-        self.rt_reader = SpeedReader()
-        if self.source is None:
-            self.stream_pitch.reset()
-            return
-        s = self.p.speed
-        m = C.PV_NFFT + C.PV_HOP
-        hist = self.rt_reader.read(self.source, self.pos - s * m, m, s)
-        self.stream_pitch.prime(hist, self.p.semitone)
+                self.pitch.reset()
 
     @property
     def time_s(self):
@@ -159,8 +106,6 @@ class AudioEngine:
         output switched). The stop therefore runs in a helper thread that we give up
         on after `timeout`; the caller should then exit the process hard.
         """
-        if self.bank:
-            self.bank.close()
         if self.stream is None:
             return True
         stream, self.stream = self.stream, None
@@ -213,7 +158,6 @@ class AudioEngine:
         x = self.delay.process(x, e["delay"].value if e["delay"].active else 0.0)
         x = self.reverb.process(x, e["reverb"].value if e["reverb"].active else 0.0)
         x = self.vol.process(x, p.volume_db)
-        x = self.limiter.process(x)
 
         if self.recording:
             self._rec_dry.append(dry.astype(np.float32))
@@ -221,42 +165,16 @@ class AudioEngine:
         return x
 
     def _read(self, n, s):
-        x = self._read_mode(self.pitch_mode, n, s)
-        if self._fade_from is not None:
-            old = self._read_mode(self._fade_from, n, s)
-            fade = np.linspace(0.0, 1.0, n)
-            x = (1 - fade) * old + fade * x
-            self._fade_from = None
+        samples = self.reader.read(self.source, self.pos, n, s)
+        x = self.pitch.process(samples, self.p.semitone)
         self.pos += s * n
         if self.pos >= self.length - 1:
             if C.LOOP:
                 self.pos -= self.length - 1
                 self.reader.reset()
-                self.rt_reader.reset()
             else:
                 self.pos = 0.0
                 self.playing = False
-        return x
-
-    def _read_mode(self, mode, n, s):
-        if mode == "offline" and self.bank is not None:
-            return self._read_offline(n, s)
-        samples = self.rt_reader.read(self.source, self.pos, n, s)
-        return self.stream_pitch.process(samples, self.p.semitone)
-
-    def _read_offline(self, n, s):
-        versions = self.bank.versions
-        target = int(round(self.p.semitone))
-        src = versions[self.cur_semi]
-        x = self.reader.read(src, self.pos, n, s)
-        if target != self.cur_semi and target in versions:
-            # switch at the same play position, crossfading over this block
-            new_reader = SpeedReader()
-            xn = new_reader.read(versions[target], self.pos, n, s)
-            fade = np.linspace(0.0, 1.0, n)
-            x = (1 - fade) * x + fade * xn
-            self.reader = new_reader
-            self.cur_semi = target
         return x
 
     # ------------------------------------------------------------ recording

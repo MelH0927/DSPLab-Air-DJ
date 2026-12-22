@@ -1,6 +1,6 @@
 """Block-based audio effects (proposal 4.2). Every class keeps its own state across blocks.
 
-Chain order: Saturation -> Distortion -> Wah-wah -> Delay -> Reverb -> Volume -> Limiter.
+Chain order: Saturation -> Distortion -> Wah-wah -> Delay -> Reverb -> Volume.
 """
 import math
 
@@ -209,46 +209,3 @@ class Volume:
         self.left = max(0, self.left - n)
         self.g = float(g[-1])
         return x * g
-
-
-# ------------------------------------------------------------------ Limiter
-def soft_knee(x, t=C.LIMIT_THRESHOLD):
-    """Identity below t; above it, bends smoothly towards +-1 (tanh), so |y| < 1."""
-    a = np.abs(x)
-    over = a > t
-    if not np.any(over):
-        return x
-    y = x.copy()
-    k = 1.0 - t
-    y[over] = np.sign(x[over]) * (t + k * np.tanh((a[over] - t) / k))
-    return y
-
-
-class Limiter:
-    """Peak limiter at the end of the chain, so Volume above 0 dB does not clip.
-
-    Per block: the gain needed to bring the block peak down to LIMIT_THRESHOLD.
-    A lower gain is reached by a ramp across the block (attack ~ one block); a higher
-    gain comes back slowly (release LIMIT_RELEASE_S). The ramp can let the first
-    samples of a sudden peak through, so soft_knee() catches whatever is still over.
-    Below the threshold the gain is 1 and the signal passes unchanged.
-    """
-
-    def __init__(self, fs=C.FS):
-        self.g = 1.0
-        self.fs = fs
-        self.gr_db = 0.0                    # current gain reduction, for display / debug
-
-    def process(self, x):
-        n = len(x)
-        peak = float(np.max(np.abs(x))) if n else 0.0
-        need = min(1.0, C.LIMIT_THRESHOLD / peak) if peak > 0 else 1.0
-        if need < self.g:
-            g_new = need                                            # attack
-        else:
-            a = 1.0 - math.exp(-n / (C.LIMIT_RELEASE_S * self.fs))  # release
-            g_new = self.g + a * (need - self.g)
-        g = ramp(self.g, g_new, n)
-        self.g = g_new
-        self.gr_db = 20 * math.log10(g_new)
-        return soft_knee(x * g)

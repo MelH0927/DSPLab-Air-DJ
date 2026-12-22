@@ -1,5 +1,5 @@
-"""Run Air DJ:  python main.py [audio.wav] [--camera N] [--device N] [--layout stacked] [--dock left] [--pitch offline]  (P switches realtime <-> offline pitch while running)"""
+"""Run Air DJ:  python main.py [audio.wav] [--camera N] [--device N] [--vision opencv]  (V switches MediaPipe <-> OpenCV while running)"""
 from airdj.app import main
 
-if __name__ == "__main__":   # required: offline pitch rendering uses spawned worker processes
+if __name__ == "__main__":   # required: pitch rendering uses spawned worker processes
     main()

@@ -1,10 +1,9 @@
-"""OpenCV drawing + mouse buttons.
+"""OpenCV drawing + mouse buttons. Layout follows Fig. 2 of the proposal:
+mirrored camera with a 2 x 3 effect grid on the left, the value panel on the right,
+transport bar (Import WAV, Play/Pause, Vision, progress, Record, Reset All) at the bottom.
 
-"side" layout follows Fig. 2 of the proposal: mirrored camera with a 2 x 3 effect grid
-on the left, the value panel on the right, transport bar (Import WAV, Play/Pause,
-progress, Record, Reset All) at the bottom.
-"stacked" layout: camera on top, the same panel laid out sideways below it, then a
-two-row transport bar; sized to half a laptop screen (see stacked_view_size).
+The camera area is drawn for the active vision back end: MediaPipe (2 x 3 effect grid,
+hand skeleton) or OpenCV contour (2 x 4 dwell grid, hand outline, foreground mask inset).
 """
 import math
 import time
@@ -17,6 +16,10 @@ from .vision.tracker import CONNECTIONS
 
 M = C.MARGIN
 CAM_X, CAM_Y = M, M
+PANEL_X = CAM_X + C.CAM_VIEW_W + M
+WIN_W = PANEL_X + C.PANEL_W + M
+BAR_Y = CAM_Y + C.CAM_VIEW_H + M
+WIN_H = BAR_Y + C.BAR_H + M
 
 BG = (246, 244, 240)
 INK = (60, 48, 40)
@@ -26,6 +29,10 @@ LINE = (215, 208, 200)
 ACCENT = (108, 112, 24)        # dark teal (BGR)
 ACCENT_L = (200, 214, 160)
 WARN = (60, 80, 220)
+CONTOUR = (60, 200, 90)        # hand outline in the OpenCV mode
+MODE_NAME = {"mediapipe": "MediaPipe", "opencv": "OpenCV"}
+MODE_DESC = {"mediapipe": "MediaPipe Hand Landmarker - 21 landmarks",
+             "opencv": "OpenCV - background subtraction + contour"}
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 AA = cv2.LINE_AA
 
@@ -51,72 +58,24 @@ def fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
-def clip_text(s, max_w, scale=0.42, thick=1):
-    """Shorten s with '...' so it is at most max_w pixels wide."""
-    if cv2.getTextSize(s, FONT, scale, thick)[0][0] <= max_w:
-        return s
-    while s and cv2.getTextSize(s + "...", FONT, scale, thick)[0][0] > max_w:
-        s = s[:-1]
-    return s + "..."
-
-
-def stacked_view_size(win_w, win_h):
-    """Camera view size for the stacked layout in a win_w x win_h window.
-
-    Full width; the height takes what the panel and bar leave, between 16:9 and 4:3.
-    (Narrower than 16:9 means the camera picture is cropped at the sides.)
-    """
-    cam_w = win_w - 2 * M
-    room = win_h - 4 * M - C.STACK_PANEL_H - C.STACK_BAR_H
-    cam_h = int(min(cam_w * 3 / 4, max(cam_w * 9 / 16, room)))
-    if cam_h > room:                     # very short screen: keep the window on screen
-        cam_h = max(240, room)
-    return cam_w, cam_h
-
-
 class UI:
-    def __init__(self, params, layout="side"):
+    def __init__(self, params):
         self.p = params
-        self.layout = layout
         self.debug = False
-        cam_bottom = CAM_Y + C.CAM_VIEW_H
-        if layout == "stacked":
-            self.win_w = CAM_X + C.CAM_VIEW_W + M
-            self.panel = (M, cam_bottom + M, self.win_w - M, cam_bottom + M + C.STACK_PANEL_H)
-            bar_y = self.panel[3] + M
-            self.bar = (M, bar_y, self.win_w - M, bar_y + C.STACK_BAR_H)
-        else:
-            px = CAM_X + C.CAM_VIEW_W + M
-            self.win_w = px + C.PANEL_W + M
-            self.panel = (px, CAM_Y, px + C.PANEL_W, cam_bottom)
-            self.bar = (M, cam_bottom + M, self.win_w - M, cam_bottom + M + C.BAR_H)
-        self.win_h = self.bar[3] + M
-
-        bx0, by0, bx1, _ = self.bar
         self.buttons = {}
-        if layout == "stacked":     # row 1 name + status, row 2 progress, row 3 buttons
-            y0, y1 = by0 + 62, by0 + 96
-            widths = {"import": 110, "play": 90, "record": 100, "reset": 110}
-            py, p1 = by0 + 42, bx1 - 14 - 120
-        else:
-            y0, y1 = by0 + 26, by0 + 64
-            widths = {"import": 120, "play": 120, "record": 110, "reset": 120}
-        x = bx0 + 14
-        for name in ("import", "play"):
-            self.buttons[name] = (x, y0, x + widths[name], y1)
-            x += widths[name] + 12
-        self.buttons["reset"] = (bx1 - 14 - widths["reset"], y0, bx1 - 14, y1)
-        rx = self.buttons["reset"][0] - 12
-        self.buttons["record"] = (rx - widths["record"], y0, rx, y1)
-        if layout != "stacked":
-            py, p1 = (y0 + y1) // 2, self.buttons["record"][0] - 110
-            self.progress = (x + 14, py, p1, py)
-        else:
-            self.progress = (bx0 + 18, py, p1, py)
+        y0, y1 = BAR_Y + 26, BAR_Y + 64
+        x = M + 14
+        for name, w in (("import", 120), ("play", 120), ("vision", 190)):
+            self.buttons[name] = (x, y0, x + w, y1)
+            x += w + 12
+        self.buttons["reset"] = (WIN_W - M - 14 - 120, y0, WIN_W - M - 14, y1)
+        self.buttons["record"] = (self.buttons["reset"][0] - 12 - 110, y0, self.buttons["reset"][0] - 12, y1)
+        self.progress = (x + 14, (y0 + y1) // 2, self.buttons["record"][0] - 110, (y0 + y1) // 2)
         self.cell_w = C.CAM_VIEW_W / C.GRID_COLS
         self.cell_h = C.CAM_VIEW_H / C.GRID_ROWS
         self._fps_t = time.monotonic()
         self.fps = 0.0
+        self.vision = "mediapipe"
 
     # ------------------------------------------------------------ geometry
     def cell_of(self, pt):
@@ -144,19 +103,25 @@ class UI:
         return None, None
 
     # ------------------------------------------------------------ drawing
-    def draw(self, view, hands, ctl, eng, notice=""):
+    def draw(self, view, hands, ctl, eng, notice="", vision="mediapipe", contour=None, det_ms=0.0):
+        """vision: 'mediapipe' or 'opencv'; contour: the ContourPipeline (OpenCV mode);
+        det_ms: smoothed hand-detection time per frame."""
+        self.vision = vision
         now = time.monotonic()
         dt = now - self._fps_t
         self._fps_t = now
         if dt > 0:
             self.fps = 0.9 * self.fps + 0.1 / dt
-        img = np.full((self.win_h, self.win_w, 3), BG, np.uint8)
-        self._camera(img, view, hands, ctl)
-        if self.layout == "stacked":
-            self._panel_stacked(img, eng, ctl, now)
+        img = np.full((WIN_H, WIN_W, 3), BG, np.uint8)
+        if vision == "opencv" and contour is not None:
+            self._camera_contour(img, view, contour, now)
+            n_hands, adjusting = int(contour.center is not None), contour.control.key is not None
         else:
-            self._panel(img, eng, ctl, hands, now)
-        self._bar(img, eng, hands, ctl)
+            self._camera(img, view, hands, ctl)
+            n_hands, adjusting = len(hands), any(s.mode != "idle" for s in ctl.states.values())
+        self._badge(img)
+        self._panel(img, eng, ctl, n_hands, adjusting, det_ms, now)
+        self._bar(img, eng)
         if notice:
             card(img, CAM_X + 20, CAM_Y + C.CAM_VIEW_H // 2 - 30,
                  CAM_X + C.CAM_VIEW_W - 20, CAM_Y + C.CAM_VIEW_H // 2 + 30, CARD, ACCENT, 2)
@@ -222,8 +187,8 @@ class UI:
             text(img, f"{e.label}: {e.text()}", (c[0], c[1] - r - 10), 0.6, ACCENT, 2, center=True)
         elif mode == "pinch":
             label = {"volume": f"Volume {self.p.volume_db:+.1f} dB",
-                     "pitch": f"Pitch {self.semi_text()} st",
-                     "both": f"{self.p.volume_db:+.1f} dB / {self.semi_text()} st"
+                     "pitch": f"Pitch {self.p.semitone:+.2f} st",
+                     "both": f"{self.p.volume_db:+.1f} dB / {self.p.semitone:+.2f} st"
                      }.get(st.axis, "pinch: move fwd/back or up/down")
             text(img, label, (c[0], c[1] - 40), 0.6, (40, 140, 230), 2, center=True)
         elif st and st.dwell > 0:
@@ -246,6 +211,105 @@ class UI:
             for i, s in enumerate(lines):
                 text(img, s, (x, y + 18 * i + 8), 0.45, (255, 255, 255), 1)
 
+    # ------------------------------------------------------------ OpenCV mode
+    def _value_text(self, key):
+        if key == "pitch":
+            return f"{self.p.semitone:+.2f} st"
+        if key == "volume":
+            return f"{self.p.volume_db:+.1f} dB"
+        return self.p.effects[key].text()
+
+    def _label_of(self, key):
+        return self.p.effects[key].label if key in self.p.effects else key.capitalize()
+
+    def _camera_contour(self, img, view, cp, now):
+        roi = img[CAM_Y:CAM_Y + C.CAM_VIEW_H, CAM_X:CAM_X + C.CAM_VIEW_W]
+        roi[:] = view
+        dc = cp.control
+        rows, cols = dc.ROWS, dc.COLS
+        cw, ch = C.CAM_VIEW_W / cols, C.CAM_VIEW_H / rows
+        rects = []
+        for i in range(rows * cols):
+            r, c = divmod(i, cols)
+            rects.append((int(c * cw), int(r * ch), int((c + 1) * cw), int((r + 1) * ch)))
+        overlay = roi.copy()
+        if cp.contour is not None:
+            cv2.drawContours(overlay, [cp.contour], -1, CONTOUR, -1)
+        for key, (x0, y0, x1, y1) in zip(dc.keys, rects):
+            if key == dc.key:
+                cv2.rectangle(overlay, (x0, y0), (x1, y1), ACCENT_L, -1)
+            elif key == dc.candidate:
+                cv2.rectangle(overlay, (x0, y0), (x1, y1), (250, 250, 250), -1)
+        cv2.addWeighted(overlay, 0.28, roi, 0.72, 0, roi)
+        for key, (x0, y0, x1, y1) in zip(dc.keys, rects):
+            x0, y0, x1, y1 = x0 + CAM_X, y0 + CAM_Y, x1 + CAM_X, y1 + CAM_Y
+            cv2.rectangle(img, (x0, y0), (x1, y1), (255, 255, 255), 1, AA)
+            if key == dc.key:
+                cv2.rectangle(img, (x0 + 2, y0 + 2), (x1 - 2, y1 - 2), ACCENT, 4, AA)
+            elif key == dc.candidate:
+                cv2.rectangle(img, (x0 + 1, y0 + 1), (x1 - 1, y1 - 1), (255, 255, 255), 3, AA)
+            active = key in ("pitch", "volume") or self.p.effects[key].active
+            cv2.rectangle(img, (x0 + 8, y0 + 8), (x0 + 170, y0 + 56), (255, 255, 255), -1)
+            text(img, self._label_of(key), (x0 + 16, y0 + 30), 0.62, INK, 2)
+            text(img, self._value_text(key), (x0 + 16, y0 + 50), 0.48, ACCENT if active else MUTED, 1)
+        if cp.contour is not None:
+            cv2.drawContours(img, [cp.contour + (CAM_X, CAM_Y)], -1, CONTOUR, 2, AA)
+        if cp.center is not None:
+            c = (int(cp.center[0]) + CAM_X, int(cp.center[1]) + CAM_Y)
+            col = ACCENT if dc.key else (255, 255, 255)
+            cv2.circle(img, c, 7, col, -1, AA)
+            cv2.circle(img, c, 7, (40, 40, 40), 1, AA)
+            if dc.key is None:
+                frac = dc.progress(now)
+                if frac > 0:
+                    cv2.ellipse(img, c, (26, 26), -90, 0, 360 * frac, ACCENT, 3, AA)
+            else:
+                # vertical slider beside the hand: its centre is where the key was selected
+                u = dc.normalized(dc.key)
+                sx, sy, half = c[0] + 46, int(dc.y0) + CAM_Y, 60
+                cv2.line(img, (sx, sy - half), (sx, sy + half), (255, 255, 255), 8, AA)
+                fy = int(sy + half - 2 * half * u)
+                cv2.line(img, (sx, sy + half), (sx, fy), ACCENT, 8, AA)
+                cv2.circle(img, (sx, fy), 9, ACCENT, -1, AA)
+                top = int(cp.contour[:, 0, 1].min()) + CAM_Y if cp.contour is not None else c[1] - 40
+                ty = top - 12 if top - 12 > CAM_Y + 24 else c[1] + 40
+                text(img, f"{self._label_of(dc.key)}: {self._value_text(dc.key)}",
+                     (c[0], ty), 0.6, ACCENT, 2, center=True)
+        self._mask_inset(img, cp.mask)
+        if self.debug:
+            area = cv2.contourArea(cp.contour) / (C.CAM_VIEW_W * C.CAM_VIEW_H) if cp.contour is not None else 0
+            lines = [f"background {'captured' if cp.tracker.background is not None else 'none'}",
+                     f"contour area={area * 100:.1f}% of view [0.4, 32]",
+                     f"candidate={dc.candidate}  dwell={dc.progress(now):.2f}",
+                     f"selected={dc.key}"]
+            x, y = CAM_X + 10, CAM_Y + C.CAM_VIEW_H - 10 - 18 * len(lines)
+            sub = img[y - 6:y + 18 * len(lines) - 4, x - 6:x + 290]
+            sub[:] = (sub * 0.35).astype(np.uint8)
+            for i, s in enumerate(lines):
+                text(img, s, (x, y + 18 * i + 8), 0.45, (255, 255, 255), 1)
+
+    def _mask_inset(self, img, mask):
+        """Foreground mask, bottom right of the camera view above the mode badge."""
+        w, h = 208, int(208 * C.CAM_VIEW_H / C.CAM_VIEW_W)
+        x1, y1 = CAM_X + C.CAM_VIEW_W - 10, CAM_Y + C.CAM_VIEW_H - 44
+        x0, y0 = x1 - w, y1 - h
+        if mask is None:
+            small = np.full((h, w, 3), 30, np.uint8)
+        else:
+            small = cv2.cvtColor(cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST),
+                                 cv2.COLOR_GRAY2BGR)
+        img[y0:y1, x0:x1] = small
+        cv2.rectangle(img, (x0 - 1, y0 - 1), (x1, y1), (255, 255, 255), 2, AA)
+        text(img, "foreground mask", (x0 + 6, y0 + 16), 0.42, CONTOUR, 1)
+
+    def _badge(self, img):
+        s = MODE_DESC[self.vision]
+        (tw, _), _ = cv2.getTextSize(s, FONT, 0.45, 1)
+        x1, y1 = CAM_X + C.CAM_VIEW_W - 10, CAM_Y + C.CAM_VIEW_H - 10
+        x0, y0 = x1 - tw - 20, y1 - 26
+        cv2.rectangle(img, (x0, y0), (x1, y1), (40, 40, 40), -1)
+        text(img, s, (x0 + 10, y1 - 9), 0.45, (255, 255, 255), 1)
+
     def _gauge(self, img, cx, cy, r, u, lo, hi):
         cv2.ellipse(img, (cx, cy), (r, r), 0, 180, 360, (205, 200, 195), 8, AA)
         if u is not None:
@@ -257,8 +321,10 @@ class UI:
         text(img, lo, (cx - r, cy + 22), 0.42, MUTED, center=True)
         text(img, hi, (cx + r, cy + 22), 0.42, MUTED, center=True)
 
-    def _focus(self):
-        """(title, value text, gauge position 0..1 or None, low label, high label)."""
+    def _panel(self, img, eng, ctl, n_hands, adjusting, det_ms, now):
+        x0, y0 = PANEL_X, CAM_Y
+        x1, y1 = PANEL_X + C.PANEL_W, CAM_Y + C.CAM_VIEW_H
+        card(img, x0, y0, x1, y1)
         f = self.p.focus
         if f in self.p.effects:
             e = self.p.effects[f]
@@ -273,84 +339,19 @@ class UI:
         elif f == "volume":
             title, value = "Volume", f"{self.p.volume_db:+.1f} dB"
             u = (self.p.volume_db - C.VOLUME_MIN_DB) / (C.VOLUME_MAX_DB - C.VOLUME_MIN_DB)
-            lo, hi = f"{C.VOLUME_MIN_DB:+.0f} dB", f"{C.VOLUME_MAX_DB:+.0f} dB"
+            lo, hi = f"{C.VOLUME_MIN_DB:.0f} dB", f"{C.VOLUME_MAX_DB:.0f} dB"
         elif f == "pitch":
-            title, value = "Pitch", f"{self.semi_text()} semitones"
+            title, value = "Pitch", f"{self.p.semitone:+.2f} semitones"
             u = (self.p.semitone - C.PITCH_MIN) / (C.PITCH_MAX - C.PITCH_MIN)
             lo, hi = f"{C.PITCH_MIN}", f"+{C.PITCH_MAX}"
         else:
-            title, value, u, lo, hi = "Grip a cell to start", "", None, "", ""
-        return title, value, u, lo, hi
-
-    HINTS = ("grip a cell like a can, turn = knob",
-             "pinch + fwd/back = volume, up/down = pitch",
-             "snap over a cell = reset it, clap = reset all")
-
-    def semi_text(self):
-        """Pitch value as shown: two decimals when it moves continuously (realtime)."""
-        if self.p.pitch_continuous:
-            return f"{self.p.semitone:+.2f}"
-        return f"{int(self.p.semitone):+d}"
-
-    def _vol_pitch_cards(self, img, x, y, w):
-        """Two small cards (Volume, Pitch) side by side, each w wide, starting at (x, y)."""
-        f = self.p.focus
-        for i, (name, val, key) in enumerate((
-                ("Volume", f"{self.p.volume_db:+.1f} dB", "volume"),
-                ("Pitch", f"{self.semi_text()} st", "pitch"))):
-            bx = x + i * (w + 10)
-            card(img, bx, y, bx + w, y + 46, CARD, ACCENT if f == key else LINE, 2 if f == key else 1)
-            text(img, name, (bx + 10, y + 19), 0.45, MUTED)
-            text(img, val, (bx + 10, y + 39), 0.6, INK, 2)
-
-    def _pitch_warning(self, eng):
-        if eng.pitch_bank is not None and eng.pitch_bank.ready < eng.pitch_bank.total:
-            return f"pitch versions {eng.pitch_bank.ready}/{eng.pitch_bank.total} ready"
-        if eng.pitch_bank is not None and self.p.semitone != eng.cur_semi:
-            return f"(waiting for {self.semi_text()} st)"
-        return ""
-
-    def _event(self, img, ctl, now, x0, x1, y):
-        """Latest gesture event of the last 2 s, in a green card whose text baseline is y."""
-        recent = [(t, s) for (t, s) in ctl.events if now - t < 2.0]
-        if recent:
-            card(img, x0, y - 22, x1, y + 12, (225, 240, 228), ACCENT, 2)
-            text(img, clip_text(recent[-1][1], x1 - x0 - 24, 0.6, 2), (x0 + 12, y), 0.6, ACCENT, 2)
-
-    def _status(self, hands, ctl, eng=None):
-        log = "LOGGING [F]" if ctl.ftrace is not None else "[F] log"
-        pitch = f"  [P] {eng.pitch_mode}" if eng is not None else ""
-        return f"hands {len(hands)}  {self.fps:4.1f} fps  [D] debug  {log}{pitch}"
-
-    def _panel_stacked(self, img, eng, ctl, now):
-        x0, y0, x1, y1 = self.panel
-        card(img, x0, y0, x1, y1)
-        title, value, u, lo, hi = self._focus()
-        adjusting = any(s.mode != "idle" for s in ctl.states.values())
-        # left: what is being adjusted, with the gauge
-        lw = 250
-        text(img, "ADJUSTING" if adjusting else "LAST TOUCHED", (x0 + 16, y0 + 24), 0.45, MUTED)
-        text(img, clip_text(title, lw - 20, 0.75, 2), (x0 + 16, y0 + 52), 0.75, INK, 2)
-        cx, cy = x0 + lw // 2 + 4, y0 + 144
-        self._gauge(img, cx, cy, 70, u, lo, hi)
-        text(img, value, (cx, cy + 46), 0.8, ACCENT, 2, center=True)
-        cv2.line(img, (x0 + lw + 10, y0 + 14), (x0 + lw + 10, y1 - 14), LINE, 1, AA)
-        # right: volume / pitch, events, hints
-        rx0, rx1 = x0 + lw + 26, x1 - 16
-        self._vol_pitch_cards(img, rx0, y0 + 14, (rx1 - rx0 - 10) // 2)
-        warn = self._pitch_warning(eng)
-        if warn:
-            text(img, warn, (rx0, y0 + 78), 0.42, WARN)
-        self._event(img, ctl, now, rx0, rx1, y0 + 112)
-        for i, s in enumerate(self.HINTS):
-            text(img, clip_text(s, rx1 - rx0), (rx0, y0 + 152 + 18 * i), 0.42, MUTED)
-
-    def _panel(self, img, eng, ctl, hands, now):
-        x0, y0, x1, y1 = self.panel
-        card(img, x0, y0, x1, y1)
-        title, value, u, lo, hi = self._focus()
-        adjusting = any(s.mode != "idle" for s in ctl.states.values())
+            start = "Hold still over a cell" if self.vision == "opencv" else "Grip a cell to start"
+            title, value, u, lo, hi = start, "", None, "", ""
         text(img, "ADJUSTING" if adjusting else "LAST TOUCHED", (x0 + 18, y0 + 28), 0.45, MUTED)
+        pill = MODE_NAME[self.vision]
+        (tw, _), _ = cv2.getTextSize(pill, FONT, 0.45, 1)
+        card(img, x1 - 18 - tw - 20, y0 + 12, x1 - 18, y0 + 36, ACCENT_L, ACCENT, 1)
+        text(img, pill, (x1 - 28 - tw, y0 + 29), 0.45, INK, 1)
         text(img, title, (x0 + 18, y0 + 58), 0.8, INK, 2)
         cx, cy = (x0 + x1) // 2, y0 + 170
         self._gauge(img, cx, cy, 92, u, lo, hi)
@@ -358,32 +359,43 @@ class UI:
 
         # volume / pitch cards
         by = cy + 78
-        self._vol_pitch_cards(img, x0 + 18, by, (C.PANEL_W - 18 * 2 - 10) // 2)
-        if eng.pitch_bank is not None and eng.pitch_bank.ready < eng.pitch_bank.total:
-            text(img, f"pitch versions {eng.pitch_bank.ready}/{eng.pitch_bank.total} ready",
-                 (x0 + 18, by + 66), 0.42, WARN)
-        if eng.pitch_bank is not None and self.p.semitone != eng.cur_semi:
-            text(img, f"(waiting for {self.semi_text()} st)", (x0 + 18, by + 84), 0.42, WARN)
-
+        w = (C.PANEL_W - 18 * 2 - 10) // 2
+        for i, (name, val, key) in enumerate((
+                ("Volume", f"{self.p.volume_db:+.1f} dB", "volume"),
+                ("Pitch", f"{self.p.semitone:+.2f} st", "pitch"))):
+            bx = x0 + 18 + i * (w + 10)
+            card(img, bx, by, bx + w, by + 46, CARD, ACCENT if f == key else LINE, 2 if f == key else 1)
+            text(img, name, (bx + 10, by + 19), 0.45, MUTED)
+            text(img, val, (bx + 10, by + 39), 0.6, INK, 2)
         # hints / events
-        y = y1 - 120
-        self._event(img, ctl, now, x0 + 14, x1 - 14, y - 8)
+        y = y1 - 132
+        recent = [(t, s) for (t, s) in ctl.events if now - t < 2.0]
+        if recent:
+            card(img, x0 + 14, y - 30, x1 - 14, y + 4, (225, 240, 228), ACCENT, 2)
+            text(img, recent[-1][1], (x0 + 26, y - 8), 0.6, ACCENT, 2)
         y += 30
-        for i, s in enumerate(self.HINTS):
-            text(img, s, (x0 + 18, y + 20 * i), 0.42, MUTED)
-        text(img, self._status(hands, ctl, eng), (x0 + 18, y1 - 14), 0.42, MUTED)
-
-    def _bar(self, img, eng, hands, ctl):
-        x0, y0, x1, y1 = self.bar
-        card(img, x0, y0, x1, y1)
-        name = eng.name or "no audio loaded - Import WAV or press O"
-        if self.layout == "stacked":       # status moves here from the panel
-            status = self._status(hands, ctl, eng)
-            sw = text(img, status, (x1 - 16, y0 + 20), 0.42, MUTED, right=True)
-            text(img, clip_text(name, x1 - x0 - 32 - sw - 20), (x0 + 16, y0 + 20), 0.42, MUTED)
+        if self.vision == "opencv":
+            hint = ["hold still over a cell ~0.5 s = select it",
+                    "then move up / down = change the value",
+                    "hand out of view = release, [B] new background"]
         else:
-            text(img, name, (x0 + 16, y0 + 18), 0.42, MUTED)
+            hint = ["grip a cell like a can, turn = knob",
+                    "pinch + fwd/back = volume, up/down = pitch",
+                    "snap over a cell = reset it, clap = reset all"]
+        for i, s in enumerate(hint):
+            text(img, s, (x0 + 18, y + 20 * i), 0.42, MUTED)
+        text(img, f"detect {det_ms:5.1f} ms/frame   [V] switch  [S] screenshot",
+             (x0 + 18, y1 - 34), 0.42, MUTED)
+        log = "LOGGING [F]" if ctl.ftrace is not None else "[F] log"
+        text(img, f"hands {n_hands}  {self.fps:4.1f} fps  [D] debug  {log}",
+             (x0 + 18, y1 - 14), 0.42, MUTED)
+
+    def _bar(self, img, eng):
+        x0, y0, x1, y1 = M, BAR_Y, WIN_W - M, BAR_Y + C.BAR_H
+        card(img, x0, y0, x1, y1)
+        text(img, eng.name or "no audio loaded - Import WAV or press O", (x0 + 16, y0 + 18), 0.42, MUTED)
         labels = {"import": "Import WAV", "play": "Pause" if eng.playing else "Play",
+                  "vision": f"Vision: {MODE_NAME[self.vision]}",
                   "record": "Stop rec" if eng.recording else "Record", "reset": "Reset all"}
         for name, (bx0, by0, bx1, by1) in self.buttons.items():
             hot = (name == "record" and eng.recording)
